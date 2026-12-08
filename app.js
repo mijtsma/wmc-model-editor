@@ -1,10 +1,12 @@
 const elements = {
     canvas: document.querySelector("#graph"),
+    graphStage: document.querySelector("#graph-stage"),
     fileInput: document.querySelector("#file-input"),
     jsonEditor: document.querySelector("#json-editor"),
     status: document.querySelector("#status"),
     selection: document.querySelector("#selection"),
     addNode: document.querySelector("#add-node"),
+    addResource: document.querySelector("#add-resource"),
     addAgent: document.querySelector("#add-agent"),
     addEdge: document.querySelector("#add-edge"),
     deleteSelected: document.querySelector("#delete-selected"),
@@ -20,6 +22,32 @@ const elements = {
     valueLabel: document.querySelector("#value-label"),
     valueInput: document.querySelector("#value-input"),
     valueHelp: document.querySelector("#value-help"),
+    analyzeInterdependence: document.querySelector("#analyze-interdependence"),
+    analyzeCycles: document.querySelector("#analyze-cycles"),
+    analyzeBetweenness: document.querySelector("#analyze-betweenness"),
+    clearAnalysis: document.querySelector("#clear-analysis"),
+    tooltip: document.querySelector("#analytic-tooltip"),
+    toggleLayers: document.querySelector("#toggle-layers"),
+    toggleTutorial: document.querySelector("#toggle-tutorial"),
+    tutorialPanel: document.querySelector("#tutorial-panel"),
+    tutorialDynamicText: document.querySelector("#tutorial-dynamic-text"),
+    tutorialNextBtn: document.querySelector("#tutorial-next-btn"),
+    tutorialDismissBtn: document.querySelector("#tutorial-dismiss-btn"),
+    nodeContextMenu: document.querySelector("#node-context-menu"),
+    nodeContextForm: document.querySelector("#node-context-form"),
+    nodeNameInput: document.querySelector("#node-name-input"),
+    modelElementTypeInput: document.querySelector("#model-element-type-input"),
+    nodeTypeInput: document.querySelector("#node-type-input"),
+    nodeDurationInput: document.querySelector("#node-duration-input"),
+    nodeContextCancel: document.querySelector("#node-context-cancel"),
+    nodeTypesList: document.querySelector("#node-types-list"),
+    agentRolesSection: document.querySelector("#agent-roles-section"),
+    agentRolesList: document.querySelector("#agent-roles-list"),
+    agentRolesEmpty: document.querySelector("#agent-roles-empty"),
+    groupByFunction: document.querySelector("#group-by-function"),
+    functionGroupOverlay: document.querySelector("#function-group-overlay"),
+    functionGroupOverlayLabel: document.querySelector("#function-group-overlay-label"),
+    multiAgentAssignmentOverlay: document.querySelector("#multi-agent-assignment-overlay")
 };
 
 const modelUrl = "./example-model.json";
@@ -30,49 +58,143 @@ let activeFileName = "example-model.json";
 let saveDialogValue = null;
 let simulationEnabled = false;
 let resultsUrlTemplate = null;
+let nodeSelectionOrder = [];
+let currentNodeForMenu = null;
+
+// Keep the two layouts independent so switching views does not overwrite either one.
+let nodePositions = new Map(); // Standard/free-form view positions
+let layeredNodePositions = new Map(); // JSAT layered-view positions
+let renderedLayeredView = false;
+const savedGraphViewports = { standard: null, layered: null };
+const hasRenderedView = { standard: false, layered: false };
+let isLayeredView = false;
+
+// These are the four canonical layers used by the JSAT layered view. The
+// selected layer is stored in UserData.JSATLayer, while Type retains the
+// structural model value required by graph behavior and simulation code.
+const JSAT_LAYER_DEFINITIONS = [
+    { key: "synchrony", label: "1. Synchrony Layer (Coordination)", modelType: "SynchronyFunction", index: 0 },
+    { key: "coordination-grounding", label: "2. Coordination Grounding", modelType: "BaseEnvironmentResource", index: 1 },
+    { key: "distributed-work", label: "3. Distributed Work", modelType: "DistributedWorkFunction", index: 2 },
+    { key: "taskwork-resources", label: "4. Taskwork Resources", modelType: "BaseEnvironmentResource", index: 3 }
+];
+const JSAT_LAYER_BY_KEY = new Map(JSAT_LAYER_DEFINITIONS.map((layer) => [layer.key, layer]));
+
+// Layout is stored separately from model data and is keyed by the loaded model
+// filename. Each model node has an independent coordinate in each view.
+function layoutStorageKey(fileName = activeFileName) {
+    return `jsat-node-layout-v2:${String(fileName || "untitled")}`;
+}
+
+function serializePositionMap(positionMap) {
+    return Object.fromEntries(Array.from(positionMap.entries()).filter(([, p]) =>
+        p && Number.isFinite(p.x) && Number.isFinite(p.y)
+    ).map(([id, p]) => [id, { x: p.x, y: p.y }]));
+}
+
+function persistLayout() {
+    if (!model) return;
+    const payload = {
+        standard: {
+            nodes: serializePositionMap(nodePositions),
+            viewport: savedGraphViewports.standard
+        },
+        layered: {
+            nodes: serializePositionMap(layeredNodePositions),
+            viewport: savedGraphViewports.layered
+        }
+    };
+    try {
+        localStorage.setItem(layoutStorageKey(), JSON.stringify(payload));
+    } catch (error) {
+        // The in-memory maps still protect the current session if storage is blocked.
+        console.warn("JSAT layout could not be saved to browser storage:", error);
+    }
+}
+
+function loadPersistedLayout(fileName) {
+    nodePositions = new Map();
+    layeredNodePositions = new Map();
+    savedGraphViewports.standard = null;
+    savedGraphViewports.layered = null;
+    hasRenderedView.standard = false;
+    hasRenderedView.layered = false;
+
+    try {
+        const raw = localStorage.getItem(layoutStorageKey(fileName));
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        const loadMap = (target, source) => {
+            for (const [id, p] of Object.entries(source || {})) {
+                if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+                    target.set(id, { x: p.x, y: p.y });
+                }
+            }
+        };
+        loadMap(nodePositions, saved.standard?.nodes);
+        loadMap(layeredNodePositions, saved.layered?.nodes);
+        const validViewport = (v) => v && v.pan && Number.isFinite(v.pan.x) &&
+            Number.isFinite(v.pan.y) && Number.isFinite(v.zoom) && v.zoom > 0;
+        if (validViewport(saved.standard?.viewport)) {
+            savedGraphViewports.standard = saved.standard.viewport;
+        }
+        if (validViewport(saved.layered?.viewport)) {
+            savedGraphViewports.layered = saved.layered.viewport;
+        }
+    } catch (error) {
+        console.warn("JSAT layout could not be loaded from browser storage:", error);
+    }
+}
+let isTutorialMode = true;
+
+// Tutorial state variables
+let tutorialInitialized = false;
+let activeInterdependencies = [];
+let currentInterdepIndex = 0;
+let acknowledgedInterdeps = new Set();
 
 function setStatus(message, state = "ready") {
     elements.status.textContent = message;
     elements.status.dataset.state = state;
 }
 
+function updateEdgeButton() {
+    if (nodeSelectionOrder.length === 2) {
+        const source = nodeSelectionOrder[0].data("modelId");
+        const target = nodeSelectionOrder[1].data("modelId");
+        elements.addEdge.textContent = `Connect ${source} → ${target}`;
+    } else {
+        elements.addEdge.textContent = "Connect selected nodes";
+    }
+}
+
 function validateModel(value) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-        throw new Error("The JSON root must be an object.");
-    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("The JSON root must be an object.");
     const graph = value.GraphData;
-    if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
-        throw new Error("The JSON must contain a GraphData object.");
-    }
-    if (!graph.Nodes || typeof graph.Nodes !== "object" || Array.isArray(graph.Nodes)) {
-        throw new Error("GraphData.Nodes must be an object keyed by node ID.");
-    }
-    if (!Array.isArray(graph.Edges)) {
-        throw new Error("GraphData.Edges must be an array.");
-    }
-    if (!graph.Agents || typeof graph.Agents !== "object" || Array.isArray(graph.Agents)) {
-        throw new Error("GraphData.Agents must be an object keyed by agent name.");
-    }
+    if (!graph || typeof graph !== "object" || Array.isArray(graph)) throw new Error("The JSON must contain a GraphData object.");
+    if (!graph.Nodes || typeof graph.Nodes !== "object" || Array.isArray(graph.Nodes)) throw new Error("GraphData.Nodes must be an object keyed by node ID.");
+    if (!Array.isArray(graph.Edges)) throw new Error("GraphData.Edges must be an array.");
+    if (!graph.Agents || typeof graph.Agents !== "object" || Array.isArray(graph.Agents)) throw new Error("GraphData.Agents must be an object keyed by agent name.");
 
     const nodeIds = new Set(Object.keys(graph.Nodes));
     for (const [index, edge] of graph.Edges.entries()) {
-        if (!edge || typeof edge !== "object" || Array.isArray(edge)) {
-            throw new Error(`Edge ${index + 1} must be an object.`);
-        }
-        if (!nodeIds.has(edge.Source) || !nodeIds.has(edge.Target)) {
-            throw new Error(`Edge ${index + 1} references a node that does not exist.`);
-        }
+        if (!edge || typeof edge !== "object" || Array.isArray(edge)) throw new Error(`Edge ${index + 1} must be an object.`);
+        if (!nodeIds.has(edge.Source) || !nodeIds.has(edge.Target)) throw new Error(`Edge ${index + 1} references a node that does not exist.`);
     }
     for (const [agentName, agent] of Object.entries(graph.Agents)) {
-        if (!agent || typeof agent !== "object" || Array.isArray(agent)) {
-            throw new Error(`Agent "${agentName}" must be an object.`);
-        }
-        if (!Array.isArray(agent.Authority)) {
-            throw new Error(`Agent "${agentName}" must have an Authority array.`);
-        }
+        if (!agent || typeof agent !== "object" || Array.isArray(agent)) throw new Error(`Agent "${agentName}" must be an object.`);
+        if (!Array.isArray(agent.Authority)) throw new Error(`Agent "${agentName}" must have an Authority array.`);
         for (const nodeId of agent.Authority) {
-            if (!nodeIds.has(nodeId)) {
-                throw new Error(`Agent "${agentName}" has an unknown node in Authority: "${nodeId}".`);
+            if (!nodeIds.has(nodeId)) throw new Error(`Agent "${agentName}" has an unknown node in Authority: "${nodeId}".`);
+        }
+    }
+    for (const [nodeId, node] of Object.entries(graph.Nodes)) {
+        const capableAgents = node?.UserData?.CapableAgents;
+        if (capableAgents == null) continue;
+        if (!Array.isArray(capableAgents)) throw new Error(`Node "${nodeId}" UserData.CapableAgents must be an array of agent names.`);
+        for (const agentName of capableAgents) {
+            if (typeof agentName !== "string" || !Object.hasOwn(graph.Agents, agentName)) {
+                throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentName)}".`);
             }
         }
     }
@@ -87,69 +209,45 @@ function syncEditor() {
     elements.jsonEditor.value = JSON.stringify(model, null, 2);
 }
 
-function openValueDialog({ title, label, value, help, min, max, step, required, save }) {
+function openValueDialog({ title, label, value, help, min, max, step, required, inputType = "number", save }) {
     elements.valueDialogTitle.textContent = title;
     elements.valueLabel.textContent = label;
-    elements.valueInput.type = "number";
+    elements.valueInput.type = inputType;
     elements.valueInput.value = value == null ? "" : String(value);
-    elements.valueInput.min = min;
-    elements.valueInput.max = max;
-    elements.valueInput.step = step;
-    elements.valueInput.required = required;
-    elements.valueHelp.textContent = help;
+    elements.valueInput.required = required !== false;
+
+    // Numeric constraints should not linger when the dialog switches to a text field.
+    if (inputType === "number") {
+        if (min == null) elements.valueInput.removeAttribute("min");
+        else elements.valueInput.min = min;
+        if (max == null) elements.valueInput.removeAttribute("max");
+        else elements.valueInput.max = max;
+        if (step == null) elements.valueInput.removeAttribute("step");
+        else elements.valueInput.step = step;
+    } else {
+        elements.valueInput.removeAttribute("min");
+        elements.valueInput.removeAttribute("max");
+        elements.valueInput.removeAttribute("step");
+    }
+
+    elements.valueHelp.textContent = help || "";
     saveDialogValue = save;
-    elements.valueDialog.showModal();
+    // Reuse the same open dialog for sequential prompts (function name -> resource name).
+    if (!elements.valueDialog.open) elements.valueDialog.showModal();
     elements.valueInput.focus();
     elements.valueInput.select();
-}
-
-function editDuration(nodeId) {
-    const node = model.GraphData.Nodes[nodeId];
-    openValueDialog({
-        title: `Edit duration: ${nodeId}`,
-        label: "Duration",
-        value: node.UserData?.Duration,
-        help: "Enter a non-negative number.",
-        min: "0",
-        max: "",
-        step: "any",
-        required: true,
-        save(value) {
-            const duration = Number(value);
-            if (!value.trim() || !Number.isFinite(duration) || duration < 0) {
-                throw new Error("Duration must be a non-negative number.");
-            }
-            if (!node.UserData || typeof node.UserData !== "object" || Array.isArray(node.UserData)) {
-                node.UserData = {};
-            }
-            node.UserData.Duration = duration;
-            syncEditor();
-            setStatus(`Updated ${nodeId} duration`);
-        }
-    });
 }
 
 function editQos(edgeIndex) {
     const edge = model.GraphData.Edges[edgeIndex];
     const qos = edge.UserData?.QOS;
     openValueDialog({
-        title: `Edit QoS: ${edge.Source} → ${edge.Target}`,
-        label: "QoS",
-        value: qos,
-        help: "Leave blank or enter a 32-bit integer.",
-        min: String(-(2 ** 31)),
-        max: String(2 ** 31 - 1),
-        step: "1",
-        required: false,
+        title: `Edit QoS: ${edge.Source} → ${edge.Target}`, label: "QoS", value: qos,
+        help: "Leave blank or enter a 32-bit integer.", min: String(-(2 ** 31)), max: String(2 ** 31 - 1), step: "1", required: false,
         save(value) {
             const trimmed = value.trim();
-            if (trimmed && (!/^-?\d+$/.test(trimmed) ||
-                Number(trimmed) < -(2 ** 31) || Number(trimmed) > 2 ** 31 - 1)) {
-                throw new Error("QoS must be blank or a 32-bit integer.");
-            }
-            if (!edge.UserData || typeof edge.UserData !== "object" || Array.isArray(edge.UserData)) {
-                edge.UserData = {};
-            }
+            if (trimmed && (!/^-?\d+$/.test(trimmed) || Number(trimmed) < -(2 ** 31) || Number(trimmed) > 2 ** 31 - 1)) throw new Error("QoS must be blank or a 32-bit integer.");
+            if (!edge.UserData || typeof edge.UserData !== "object" || Array.isArray(edge.UserData)) edge.UserData = {};
             edge.UserData.QOS = typeof qos === "number" && trimmed ? Number(trimmed) : trimmed;
             syncEditor();
             setStatus(`Updated QoS for ${edge.Source} → ${edge.Target}`);
@@ -165,247 +263,1134 @@ function refreshSelection() {
         return;
     }
     elements.selection.textContent = selected.map((element) => {
-        if (element.isEdge()) {
-            return `${element.data("sourceModelId")} → ${element.data("targetModelId")}`;
-        }
+        if (element.isEdge()) return `${element.data("sourceModelId")} → ${element.data("targetModelId")}`;
         return element.data("modelId") || element.data("agentName");
     }).join(", ");
 }
 
+function captureCurrentGraphViewState() {
+    if (!cy) return;
+
+    // renderedLayeredView describes the graph that currently exists in Cytoscape.
+    // This matters when renderGraph() is called immediately after switching views.
+    const viewKey = renderedLayeredView ? "layered" : "standard";
+    const positionMap = viewKey === "layered" ? layeredNodePositions : nodePositions;
+
+    // Avoid selector ambiguity: only persist actual model nodes, not agents,
+    // layer backgrounds, or invisible placeholders.
+    cy.nodes().forEach((node) => {
+        const modelId = node.data("modelId");
+        if (modelId && !node.removed()) {
+            const p = node.position();
+            if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
+                positionMap.set(modelId, { x: p.x, y: p.y });
+            }
+        }
+    });
+
+    savedGraphViewports[viewKey] = {
+        pan: { x: cy.pan("x"), y: cy.pan("y") },
+        zoom: cy.zoom()
+    };
+    persistLayout();
+}
+
+function closeNodeContextMenu() {
+    const menu = elements.nodeContextMenu;
+    if (menu) menu.hidden = true;
+    currentNodeForMenu = null;
+}
+
+function populateDatalist(listElement, values) {
+    if (!listElement) return;
+    listElement.replaceChildren();
+    [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+        .forEach((value) => {
+            const option = document.createElement("option");
+            option.value = value;
+            listElement.appendChild(option);
+        });
+}
+
+function populateModelElementTypeOptions() {
+    const select = elements.modelElementTypeInput;
+    if (!select) return;
+
+    select.replaceChildren();
+    JSAT_LAYER_DEFINITIONS.forEach((layer) => {
+        const option = document.createElement("option");
+        option.value = layer.key;
+        option.textContent = layer.label;
+        select.appendChild(option);
+    });
+}
+
+function getCoordinationResourceIds() {
+    const ids = new Set();
+    const graph = model?.GraphData;
+    if (!graph) return ids;
+
+    (graph.Edges || []).forEach((edge) => {
+        const source = graph.Nodes?.[edge.Source];
+        const target = graph.Nodes?.[edge.Target];
+        if (source?.Type === "SynchronyFunction" && target?.Type === "BaseEnvironmentResource") {
+            ids.add(edge.Target);
+        }
+        if (target?.Type === "SynchronyFunction" && source?.Type === "BaseEnvironmentResource") {
+            ids.add(edge.Source);
+        }
+    });
+    return ids;
+}
+
+function inferJSATLayerKey(nodeId, node, coordinationResources = getCoordinationResourceIds()) {
+    const explicitLayer = node?.UserData?.JSATLayer;
+    if (JSAT_LAYER_BY_KEY.has(explicitLayer)) return explicitLayer;
+
+    if (node?.Type === "SynchronyFunction") return "synchrony";
+    if (node?.Type === "BaseEnvironmentResource") {
+        return coordinationResources.has(nodeId) ? "coordination-grounding" : "taskwork-resources";
+    }
+    return isWorkFunction(node) ? "distributed-work" : "taskwork-resources";
+}
+
+function getMacrocognitiveNodeTypes() {
+    const values = new Set();
+    Object.values(model?.GraphData?.Nodes || {}).forEach((node) => {
+        const value = node?.UserData?.NodeType;
+        if (typeof value === "string" && value.trim()) values.add(value.trim());
+    });
+    return [...values];
+}
+
+function getAssignedAgentNames(nodeId) {
+    const assigned = [];
+    for (const [agentName, agent] of Object.entries(model?.GraphData?.Agents || {})) {
+        if (Array.isArray(agent?.Authority) && agent.Authority.includes(nodeId)) assigned.push(agentName);
+    }
+    return assigned;
+}
+
+function isFunctionLayerKey(layerKey) {
+    const layer = JSAT_LAYER_BY_KEY.get(layerKey);
+    return Boolean(layer && (layer.modelType === "DistributedWorkFunction" || layer.modelType === "SynchronyFunction"));
+}
+
+function populateAgentRoleControls(nodeId, node) {
+    const section = elements.agentRolesSection;
+    const list = elements.agentRolesList;
+    const empty = elements.agentRolesEmpty;
+    if (!section || !list || !empty) return;
+
+    const selectedLayerKey = elements.modelElementTypeInput?.value || inferJSATLayerKey(nodeId, node);
+    const shouldShow = isFunctionLayerKey(selectedLayerKey);
+    section.hidden = !shouldShow;
+    list.replaceChildren();
+    empty.hidden = true;
+    if (!shouldShow) return;
+
+    const agents = Object.keys(model?.GraphData?.Agents || {});
+    if (agents.length === 0) {
+        empty.textContent = 'No agents exist yet. Use “Add agent” in the toolbar to create one.';
+        empty.hidden = false;
+        return;
+    }
+
+    const capable = new Set(Array.isArray(node?.UserData?.CapableAgents) ? node.UserData.CapableAgents : []);
+    const assigned = new Set(getAssignedAgentNames(nodeId));
+    // An active assignment necessarily implies the agent is capable.
+    assigned.forEach((name) => capable.add(name));
+
+    agents.forEach((agentName) => {
+        const row = document.createElement('div');
+        row.className = 'agent-role-row';
+
+        const name = document.createElement('span');
+        name.className = 'agent-role-name';
+        name.textContent = agentName;
+        name.title = agentName;
+        row.appendChild(name);
+
+        const capableLabel = document.createElement('label');
+        capableLabel.className = 'agent-role-check';
+        const capableInput = document.createElement('input');
+        capableInput.type = 'checkbox';
+        capableInput.dataset.agentRole = 'capable';
+        capableInput.dataset.agentName = agentName;
+        capableInput.checked = capable.has(agentName);
+        capableLabel.append(capableInput, document.createTextNode(' Can perform'));
+        row.appendChild(capableLabel);
+
+        const assignedLabel = document.createElement('label');
+        assignedLabel.className = 'agent-role-check';
+        const assignedInput = document.createElement('input');
+        assignedInput.type = 'checkbox';
+        assignedInput.dataset.agentRole = 'assigned';
+        assignedInput.dataset.agentName = agentName;
+        assignedInput.checked = assigned.has(agentName);
+        assignedLabel.append(assignedInput, document.createTextNode(' Assigned'));
+        row.appendChild(assignedLabel);
+
+        list.appendChild(row);
+    });
+}
+
+function readAgentRolesFromMenu() {
+    const capableAgents = new Set();
+    const assignedAgents = new Set();
+    elements.agentRolesList?.querySelectorAll('.agent-role-row').forEach((row) => {
+        const capable = row.querySelector('input[data-agent-role="capable"]');
+        const assigned = row.querySelector('input[data-agent-role="assigned"]');
+        const agentName = capable?.dataset.agentName || assigned?.dataset.agentName;
+        if (!agentName) return;
+        if (capable?.checked || assigned?.checked) capableAgents.add(agentName);
+        if (assigned?.checked) assignedAgents.add(agentName);
+    });
+    return { capableAgents: [...capableAgents], assignedAgents: [...assignedAgents] };
+}
+
+function refreshFunctionGroupOptions(preferredValue = elements.groupByFunction?.value || "") {
+    const select = elements.groupByFunction;
+    if (!select) return "";
+
+    const values = getMacrocognitiveNodeTypes().sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" })
+    );
+    const validPreferred = values.includes(preferredValue) ? preferredValue : "";
+
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Off";
+    select.appendChild(placeholder);
+
+    values.forEach((value) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        select.appendChild(option);
+    });
+
+    select.value = validPreferred;
+    return validPreferred;
+}
+
+function positionNodeContextMenu(node) {
+    const menu = elements.nodeContextMenu;
+    const graphRect = elements.canvas.getBoundingClientRect();
+
+    // renderedBoundingBox is in Cytoscape viewport pixels. The popup is fixed
+    // to the browser viewport, so offset by the graph element's viewport origin.
+    const nodeBox = node.renderedBoundingBox();
+    const nodeRight = graphRect.left + nodeBox.x2;
+    const nodeLeft = graphRect.left + nodeBox.x1;
+    const nodeCenterY = graphRect.top + ((nodeBox.y1 + nodeBox.y2) / 2);
+
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    menu.hidden = false;
+
+    const menuRect = menu.getBoundingClientRect();
+    const menuWidth = menuRect.width || 320;
+    const menuHeight = menuRect.height || 360;
+    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+    const margin = 10;
+    const gap = 14;
+
+    // Keep the editor beside the clicked node. Flip sides only when needed.
+    let left = nodeRight + gap;
+    if (left + menuWidth > viewportWidth - margin) {
+        left = nodeLeft - menuWidth - gap;
+    }
+    left = Math.max(margin, Math.min(left, viewportWidth - menuWidth - margin));
+
+    let top = nodeCenterY - (menuHeight / 2);
+    top = Math.max(margin, Math.min(top, viewportHeight - menuHeight - margin));
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+}
+
+function repositionCurrentNodeContextMenu() {
+    if (!currentNodeForMenu || !cy || !elements.nodeContextMenu || elements.nodeContextMenu.hidden) return;
+    const node = cy.nodes('[modelId]').filter((candidate) => candidate.data('modelId') === currentNodeForMenu);
+    if (node.length) positionNodeContextMenu(node);
+}
+
+function openNodeContextMenu(event) {
+    const node = event?.target;
+    if (!node || typeof node.isNode !== "function" || !node.isNode()) {
+        closeNodeContextMenu();
+        return;
+    }
+
+    const modelId = node.data("modelId");
+    const modelNode = model?.GraphData?.Nodes?.[modelId];
+    if (!modelId || !modelNode) {
+        // Agent containers, layer backgrounds, placeholders, and overlays are not model nodes.
+        closeNodeContextMenu();
+        return;
+    }
+
+    if (!elements.nodeContextMenu || !elements.nodeNameInput || !elements.modelElementTypeInput ||
+        !elements.nodeTypeInput || !elements.nodeDurationInput || !elements.nodeTypesList) {
+        setStatus("The node editor markup is incomplete. Check index.html.", "error");
+        return;
+    }
+
+    event.originalEvent?.preventDefault?.();
+    currentNodeForMenu = modelId;
+
+    elements.nodeNameInput.value = modelNode.UserData?.FullName ?? modelId;
+    populateModelElementTypeOptions();
+    elements.modelElementTypeInput.value = inferJSATLayerKey(modelId, modelNode);
+    elements.nodeTypeInput.value = modelNode.UserData?.NodeType ?? "";
+    elements.nodeDurationInput.value = modelNode.UserData?.Duration ?? 0;
+
+    populateDatalist(elements.nodeTypesList, getMacrocognitiveNodeTypes());
+    populateAgentRoleControls(modelId, modelNode);
+
+    positionNodeContextMenu(node);
+    elements.nodeNameInput.focus({ preventScroll: true });
+}
+
+let functionGroupOverlayFrame = null;
+function scheduleFunctionGroupOverlayUpdate() {
+    if (functionGroupOverlayFrame !== null) return;
+    functionGroupOverlayFrame = requestAnimationFrame(() => {
+        functionGroupOverlayFrame = null;
+        updateFunctionGroupOverlay();
+    });
+}
+
+function updateFunctionGroupOverlay() {
+    const overlay = elements.functionGroupOverlay;
+    const label = elements.functionGroupOverlayLabel;
+    const selectedType = elements.groupByFunction?.value || "";
+
+    if (!overlay || !label || !cy || !selectedType || !elements.graphStage) {
+        if (overlay) overlay.hidden = true;
+        return;
+    }
+
+    const matchingNodes = cy.nodes("[modelId]").filter((node) =>
+        String(node.data("nodeType") || "").trim() === selectedType
+    );
+
+    if (matchingNodes.length === 0) {
+        overlay.hidden = true;
+        return;
+    }
+
+    const boxes = matchingNodes.map((node) => node.renderedBoundingBox());
+    const minX = Math.min(...boxes.map((box) => box.x1));
+    const minY = Math.min(...boxes.map((box) => box.y1));
+    const maxX = Math.max(...boxes.map((box) => box.x2));
+    const maxY = Math.max(...boxes.map((box) => box.y2));
+
+    // Cytoscape clears/rebuilds every child inside #graph during initialization.
+    // The overlay now lives in the persistent #graph-stage sibling layer. Convert
+    // Cytoscape's rendered coordinates into that wrapper's local coordinates.
+    const stageRect = elements.graphStage.getBoundingClientRect();
+    const graphRect = elements.canvas.getBoundingClientRect();
+    const graphOriginX = graphRect.left + elements.canvas.clientLeft - stageRect.left;
+    const graphOriginY = graphRect.top + elements.canvas.clientTop - stageRect.top;
+    const graphWidth = elements.canvas.clientWidth;
+    const graphHeight = elements.canvas.clientHeight;
+
+    const paddingX = 30;
+    const paddingY = 38;
+    const rawLeft = minX - paddingX;
+    const rawTop = minY - paddingY;
+    const rawRight = maxX + paddingX;
+    const rawBottom = maxY + paddingY;
+
+    // Hide the group when all members are outside the visible graph viewport.
+    if (rawRight < 0 || rawBottom < 0 || rawLeft > graphWidth || rawTop > graphHeight) {
+        overlay.hidden = true;
+        return;
+    }
+
+    const left = Math.max(4, rawLeft);
+    const top = Math.max(4, rawTop);
+    const right = Math.min(graphWidth - 4, rawRight);
+    const bottom = Math.min(graphHeight - 4, rawBottom);
+
+    overlay.style.left = `${graphOriginX + left}px`;
+    overlay.style.top = `${graphOriginY + top}px`;
+    overlay.style.width = `${Math.max(24, right - left)}px`;
+    overlay.style.height = `${Math.max(24, bottom - top)}px`;
+    label.textContent = selectedType;
+    overlay.hidden = false;
+}
+
+let multiAgentAssignmentOverlayFrame = null;
+function scheduleMultiAgentAssignmentOverlayUpdate() {
+    if (multiAgentAssignmentOverlayFrame !== null) return;
+    multiAgentAssignmentOverlayFrame = requestAnimationFrame(() => {
+        multiAgentAssignmentOverlayFrame = null;
+        updateMultiAgentAssignmentOverlay();
+    });
+}
+
+function updateMultiAgentAssignmentOverlay() {
+    const layer = elements.multiAgentAssignmentOverlay;
+    if (!layer) return;
+    layer.replaceChildren();
+    if (!cy || !elements.graphStage || !elements.canvas) return;
+
+    const stageRect = elements.graphStage.getBoundingClientRect();
+    const graphRect = elements.canvas.getBoundingClientRect();
+    const graphOriginX = graphRect.left + elements.canvas.clientLeft - stageRect.left;
+    const graphOriginY = graphRect.top + elements.canvas.clientTop - stageRect.top;
+    const graphWidth = elements.canvas.clientWidth;
+    const graphHeight = elements.canvas.clientHeight;
+
+    cy.nodes('[modelId]').forEach((node) => {
+        if (node.data('kind') !== 'work-function') return;
+        const assignedAgents = node.data('assignedAgents');
+        if (!Array.isArray(assignedAgents) || assignedAgents.length < 2) return;
+
+        const box = node.renderedBoundingBox();
+        if (box.x2 < 0 || box.y2 < 0 || box.x1 > graphWidth || box.y1 > graphHeight) return;
+
+        const badge = document.createElement('span');
+        badge.className = 'multi-agent-badge';
+        badge.textContent = `Shared ×${assignedAgents.length}`;
+        badge.title = `Assigned to: ${assignedAgents.join(', ')}`;
+        badge.setAttribute('aria-label', `Assigned to ${assignedAgents.length} agents: ${assignedAgents.join(', ')}`);
+        badge.style.left = `${graphOriginX + Math.min(graphWidth - 4, box.x2 - 2)}px`;
+        badge.style.top = `${graphOriginY + Math.max(4, box.y1 + 2)}px`;
+        layer.appendChild(badge);
+    });
+}
+
+// Register this once, rather than adding another window listener every time
+// Cytoscape is rebuilt when the view or grouping selection changes.
+window.addEventListener("resize", () => {
+    scheduleFunctionGroupOverlayUpdate();
+    scheduleMultiAgentAssignmentOverlayUpdate();
+    repositionCurrentNodeContextMenu();
+}, { passive: true });
+
 function renderGraph() {
+    // Save the current view before destroying/rebuilding Cytoscape.
     if (cy) {
+        captureCurrentGraphViewState();
+        closeNodeContextMenu();
         cy.destroy();
         cy = null;
         dragAndDrop = null;
     }
 
+    const viewKey = isLayeredView ? "layered" : "standard";
+    const activePositionMap = isLayeredView ? layeredNodePositions : nodePositions;
+    const activeViewport = savedGraphViewports[viewKey];
+    const shouldFitInitialView = !hasRenderedView[viewKey] && !activeViewport;
     const graph = model.GraphData;
     const nodeIds = new Map(Object.keys(graph.Nodes).map((id, index) => [id, `model-node-${index}`]));
     const agentIds = new Map(Object.keys(graph.Agents).map((name, index) => [name, `model-agent-${index}`]));
     const nodes = [];
 
+    const coordResources = getCoordinationResourceIds();
+
+    const agentXOffsets = new Map();
+    let currentX = 150;
     for (const [agentIndex, [agentName, agent]] of Object.entries(graph.Agents).entries()) {
-        nodes.push({
-            data: {
-                id: agentIds.get(agentName),
-                agentName,
-                label: agentName,
-                kind: "agent"
-            },
-            classes: "agent"
-        });
-        nodes.push({
-            data: {
-                id: `agent-placeholder-${agentIds.get(agentName)}`,
-                parent: agentIds.get(agentName),
-                kind: "placeholder"
-            },
-            position: { x: agentIndex * 320 + 100, y: 100 },
-            classes: "placeholder"
+        agentXOffsets.set(agentName, currentX);
+        nodes.push({ data: { id: agentIds.get(agentName), agentName, label: agentName, kind: "agent" }, classes: "agent" });
+        nodes.push({ data: { id: `agent-placeholder-${agentIds.get(agentName)}`, parent: agentIds.get(agentName), kind: "placeholder" }, position: { x: currentX, y: 100 }, classes: "placeholder" });
+        currentX += 320; 
+    }
+
+    if (isLayeredView) {
+        const bgWidth = Math.max(1400, currentX + 300);
+        const bgX = (bgWidth / 2) - 50;
+        const jsatLayers = ["1. Synchrony Layer (Coordination)", "2. Coordination Grounding", "3. Distributed Work", "4. Taskwork Resources"];
+        jsatLayers.forEach((name, i) => {
+            nodes.push({ data: { id: `jsat-layer-${i}`, label: name, kind: "layer-bg", bgWidth: bgWidth }, position: { x: bgX, y: 100 + (i * 160) }, classes: "layer-bg", selectable: false, grabbable: false });
         });
     }
 
-    const ownerByNode = new Map();
+    // A function may be assigned to more than one agent. Cytoscape compound
+    // nodes support only one parent, so the first Authority entry is the
+    // primary visual container; all assignments remain in the model and are
+    // shown by a Shared ×N badge next to the function node.
+    const assignedAgentsByNode = new Map();
     for (const [agentName, agent] of Object.entries(graph.Agents)) {
-        for (const nodeId of agent.Authority) ownerByNode.set(nodeId, agentName);
+        for (const nodeId of agent.Authority) {
+            if (!assignedAgentsByNode.has(nodeId)) assignedAgentsByNode.set(nodeId, []);
+            const assignments = assignedAgentsByNode.get(nodeId);
+            if (!assignments.includes(agentName)) assignments.push(agentName);
+        }
     }
+    const ownerByNode = new Map([...assignedAgentsByNode.entries()].map(([nodeId, names]) => [nodeId, names[0]]));
 
     const allocatedIndexByAgent = new Map();
+    let layerCountsByAgent = {};
     let unallocatedIndex = 0;
+    
     for (const [nodeId, node] of Object.entries(graph.Nodes)) {
         const parentAgent = ownerByNode.get(nodeId);
         const type = String(node.Type || "Unspecified");
         const classes = isWorkFunction(node) ? "work-function" : "resource";
-        let position;
+        
+        let position = activePositionMap.get(nodeId);
+        let myAllocatedIdx = 0;
+        let myUnallocatedIdx = 0;
+        
         if (parentAgent) {
-            const agentIndex = [...agentIds.keys()].indexOf(parentAgent);
-            const allocatedIndex = allocatedIndexByAgent.get(parentAgent) || 0;
-            allocatedIndexByAgent.set(parentAgent, allocatedIndex + 1);
-            position = {
-                x: agentIndex * 320 + 70 + (allocatedIndex % 2) * 130,
-                y: 75 + Math.floor(allocatedIndex / 2) * 100
-            };
+            myAllocatedIdx = allocatedIndexByAgent.get(parentAgent) || 0;
+            allocatedIndexByAgent.set(parentAgent, myAllocatedIdx + 1);
         } else {
-            position = {
-                x: (unallocatedIndex % 5) * 180,
-                y: 380 + Math.floor(unallocatedIndex / 5) * 130
-            };
-            unallocatedIndex += 1;
+            myUnallocatedIdx = unallocatedIndex;
+            unallocatedIndex++;
         }
+
+        if (isLayeredView) {
+            const layerKey = inferJSATLayerKey(nodeId, node, coordResources);
+            const layer = JSAT_LAYER_BY_KEY.get(layerKey)?.index ?? 2;
+
+            let xPos = currentX + (myUnallocatedIdx * 150);
+            if (parentAgent) {
+                if (!layerCountsByAgent[parentAgent]) layerCountsByAgent[parentAgent] = [0, 0, 0, 0];
+                xPos = agentXOffsets.get(parentAgent) + (layerCountsByAgent[parentAgent][layer] * 120) - 60;
+                layerCountsByAgent[parentAgent][layer]++;
+            }
+
+            if (!position) {
+                position = { x: xPos, y: 100 + (layer * 160) };
+            }
+            activePositionMap.set(nodeId, { ...position });
+        } else {
+            if (!position) {
+                if (parentAgent) {
+                    position = { x: agentXOffsets.get(parentAgent) + (myAllocatedIdx % 2) * 130 - 60, y: 75 + Math.floor(myAllocatedIdx / 2) * 100 };
+                } else {
+                    position = { x: (myUnallocatedIdx % 5) * 180, y: 380 + Math.floor(myUnallocatedIdx / 5) * 130 };
+                }
+            }
+            activePositionMap.set(nodeId, { ...position });
+        }
+
         nodes.push({
-            data: {
-                id: nodeIds.get(nodeId),
-                modelId: nodeId,
-                label: node.UserData?.FullName || nodeId,
-                type,
-                kind: isWorkFunction(node) ? "work-function" : "resource",
-                ...(parentAgent ? { parent: agentIds.get(parentAgent) } : {})
-            },
-            position,
-            classes
+            data: { id: nodeIds.get(nodeId), modelId: nodeId, label: node.UserData?.FullName || nodeId, type, nodeType: String(node.UserData?.NodeType || "").trim(), assignedAgents: assignedAgentsByNode.get(nodeId) || [], kind: isWorkFunction(node) ? "work-function" : "resource", ...(parentAgent ? { parent: agentIds.get(parentAgent) } : {}) },
+            position, classes
         });
     }
 
     const edges = graph.Edges.map((edge, index) => ({
-        data: {
-            id: `model-edge-${index}`,
-            modelIndex: index,
-            source: nodeIds.get(edge.Source),
-            target: nodeIds.get(edge.Target),
-            sourceModelId: edge.Source,
-            targetModelId: edge.Target
-        }
+        data: { id: `model-edge-${index}`, modelIndex: index, source: nodeIds.get(edge.Source), target: nodeIds.get(edge.Target), sourceModelId: edge.Source, targetModelId: edge.Target }
     }));
 
     cy = cytoscape({
-        container: elements.canvas,
-        elements: { nodes, edges },
-        layout: { name: "preset", fit: true, padding: 38 },
-        minZoom: 0.25,
-        maxZoom: 2.5,
-        selectionType: "additive",
+        container: elements.canvas, elements: { nodes, edges }, layout: { name: "preset", fit: false }, minZoom: 0.25, maxZoom: 2.5, selectionType: "additive",
         style: [
-            {
-                selector: "node",
-                style: {
-                    "background-color": "#dce9e1",
-                    "border-color": "#8fa99a",
-                    "border-width": 1,
-                    color: "#20322c",
-                    label: "data(label)",
-                    "font-size": 11,
-                    "text-wrap": "wrap",
-                    "text-max-width": 120,
-                    "text-valign": "center",
-                    "text-halign": "center",
-                    width: 98,
-                    height: 42,
-                    "text-outline-color": "#f9fbf8",
-                    "text-outline-width": 1
-                }
-            },
-            {
-                selector: "node.work-function",
-                style: {
-                    "background-color": "#f7e3d6",
-                    "border-color": "#bd6b49",
-                    shape: "round-rectangle"
-                }
-            },
-            {
-                selector: "node.resource",
-                style: { shape: "ellipse" }
-            },
-            {
-                selector: "node.placeholder",
-                style: {
-                    width: 1,
-                    height: 1,
-                    opacity: 0,
-                    "background-opacity": 0,
-                    "border-opacity": 0,
-                    label: ""
-                }
-            },
-            {
-                selector: "node.agent",
-                style: {
-                    "background-color": "#edf3ec",
-                    "background-opacity": 0.78,
-                    "border-color": "#719c86",
-                    "border-style": "dashed",
-                    "border-width": 2,
-                    "padding": 24,
-                    "text-valign": "top",
-                    "text-halign": "center",
-                    "font-size": 13,
-                    "font-weight": "bold",
-                    "text-margin-y": 9,
-                    "min-width": 150,
-                    "min-height": 90,
-                    shape: "round-rectangle"
-                }
-            },
-            {
-                selector: "edge",
-                style: {
-                    width: 1.5,
-                    "line-color": "#8da198",
-                    "target-arrow-color": "#8da198",
-                    "target-arrow-shape": "triangle",
-                    "curve-style": "bezier",
-                    "arrow-scale": 0.85
-                }
-            },
-            {
-                selector: "node:selected, edge:selected",
-                style: { "border-color": "#c55636", "border-width": 3, "line-color": "#c55636" }
-            },
-            {
-                selector: ".cdnd-drop-target",
-                style: { "background-color": "#c7e5d1", "border-color": "#176b5a", "border-width": 4 }
-            }
+            { selector: "node", style: { "background-color": "#dce9e1", "border-color": "#8fa99a", "border-width": 1, color: "#20322c", label: "data(label)", "font-size": 11, "text-wrap": "wrap", "text-max-width": 120, "text-valign": "center", "text-halign": "center", width: 98, height: 42, "text-outline-color": "#f9fbf8", "text-outline-width": 1 } },
+            { selector: "node.work-function", style: { "background-color": "#f7e3d6", "border-color": "#bd6b49", shape: "round-rectangle" } },
+            { selector: "node.resource", style: { shape: "ellipse" } },
+            { selector: "node.placeholder", style: { width: 1, height: 1, opacity: 0, "background-opacity": 0, "border-opacity": 0, label: "" } },
+            { selector: "node.agent", style: { "background-color": "#edf3ec", "background-opacity": 0.78, "border-color": "#719c86", "border-style": "dashed", "border-width": 2, padding: 24, "text-valign": "top", "text-halign": "center", "font-size": 13, "font-weight": "bold", "text-margin-y": 9, "min-width": 150, "min-height": 90, shape: "round-rectangle" } },
+            { selector: "edge", style: { width: 1.5, "line-color": "#8da198", "target-arrow-color": "#8da198", "target-arrow-shape": "triangle", "curve-style": "bezier", "arrow-scale": 0.85 } },
+            { selector: "node:selected, edge:selected", style: { "border-color": "#c55636", "border-width": 3, "line-color": "#c55636" } },
+            { selector: ".cdnd-drop-target", style: { "background-color": "#c7e5d1", "border-color": "#176b5a", "border-width": 4 } },
+            { selector: '.dimmed', style: { 'opacity': 0.15 } },
+            { selector: 'edge.highlight-interdependence', style: { 'line-color': '#e83e8c', 'target-arrow-color': '#e83e8c', 'width': 3.5, 'z-index': 10 } },
+            { selector: 'node.highlight-betweenness', style: { 'background-color': '#ffc107', 'border-color': '#b38600', 'border-width': 4, 'z-index': 10 } },
+            { selector: 'node.highlight-cycle', style: { 'border-color': '#28a745', 'border-width': 4, 'z-index': 10 } },
+            { selector: 'edge.highlight-cycle', style: { 'line-color': '#28a745', 'target-arrow-color': '#28a745', 'width': 3.5, 'z-index': 10 } },
+            { selector: ".layer-bg", style: { "shape": "round-rectangle", "background-color": "#f7f9f6", "background-opacity": 0.7, "border-width": 2, "border-color": "#d5ded8", "border-style": "dashed", "width": "data(bgWidth)", "height": 140, "label": "data(label)", "text-valign": "top", "text-halign": "left", "text-margin-x": 20, "text-margin-y": 20, "color": "#8fa99a", "font-size": 16, "font-weight": "bold", "text-transform": "uppercase", "z-index": -999, "events": "no" } }
         ]
     });
 
-    cy.cxtmenu({
-        selector: "node.work-function",
-        commands: (node) => [{
-            content: "Edit duration",
-            select: () => editDuration(node.data("modelId"))
-        }]
-    });
-    cy.cxtmenu({
-        selector: "edge",
-        commands: (edge) => [{
-            content: "Edit QoS",
-            select: () => editQos(edge.data("modelIndex"))
-        }]
+    if (activeViewport) {
+        cy.viewport({ pan: activeViewport.pan, zoom: activeViewport.zoom });
+    } else if (shouldFitInitialView) {
+        cy.fit(cy.elements(), 38);
+    }
+
+    hasRenderedView[viewKey] = true;
+    savedGraphViewports[viewKey] = {
+        pan: { x: cy.pan("x"), y: cy.pan("y") },
+        zoom: cy.zoom()
+    };
+    renderedLayeredView = isLayeredView;
+    captureCurrentGraphViewState();
+
+    // One right-click path only: model nodes open the HTML editor; all other
+    // graph targets close it. No Cytoscape radial-menu extension is registered.
+    cy.on("cxttap", (event) => {
+        if (event.target !== cy && typeof event.target.isNode === "function" && event.target.isNode()) {
+            openNodeContextMenu(event);
+        } else {
+            closeNodeContextMenu();
+        }
     });
 
-    dragAndDrop = cy.compoundDragAndDrop({
-        grabbedNode: (node) => node.data("kind") === "work-function",
-        dropTarget: (node) => node.data("kind") === "agent",
-        dropSibling: () => false
+    // Ordinary graph interaction dismisses the editor. Right-click is handled
+    // exclusively by cxttap above (not by the ordinary tap event).
+    cy.on("tap dragstart pan zoom", closeNodeContextMenu);
+
+    // Keep the visual macrocognitive grouping box attached to its member nodes
+    // during drag, allocation changes, panning, zooming, and viewport resize.
+    cy.on("position pan zoom resize", () => {
+        scheduleFunctionGroupOverlayUpdate();
+        scheduleMultiAgentAssignmentOverlayUpdate();
     });
+    cy.on("drag", "node[modelId]", () => {
+        scheduleFunctionGroupOverlayUpdate();
+        scheduleMultiAgentAssignmentOverlayUpdate();
+    });
+    updateFunctionGroupOverlay();
+    updateMultiAgentAssignmentOverlay();
+
+    dragAndDrop = cy.compoundDragAndDrop({ grabbedNode: (node) => node.data("kind") === "work-function", dropTarget: (node) => node.data("kind") === "agent", dropSibling: () => false });
     cy.nodes(".placeholder").ungrabify().unselectify();
 
-    const updateAllocations = () => {
-        const changed = syncAllocationsFromGraph(agentIds);
+    const updateAllocations = (event) => {
+        const changed = syncAllocationForDraggedNode(event?.target);
         syncEditor();
-        if (changed) setStatus("Allocation updated");
+        if (changed) {
+            setStatus("Allocation updated");
+            scheduleMultiAgentAssignmentOverlayUpdate();
+        }
     };
     cy.nodes(".work-function").on("dragfree", updateAllocations);
-    cy.on("select unselect", refreshSelection);
+    
+    cy.on("dragfree", "node", (event) => {
+        const movedNode = event.target;
+        const modelId = movedNode.data("modelId");
+        if (modelId) {
+            const p = movedNode.position();
+            activePositionMap.set(modelId, { x: p.x, y: p.y });
+        }
+        captureCurrentGraphViewState();
+    });
+
+    nodeSelectionOrder = []; 
+    cy.on("select", "node", (event) => {
+        const node = event.target;
+        if (node.data("modelId") && !nodeSelectionOrder.includes(node)) nodeSelectionOrder.push(node);
+        refreshSelection(); updateEdgeButton();
+    });
+
+    cy.on("unselect", "node", (event) => {
+        const node = event.target;
+        nodeSelectionOrder = nodeSelectionOrder.filter((n) => n.id() !== node.id());
+        refreshSelection(); updateEdgeButton();
+    });
+
     cy.on("tap", "node", refreshSelection);
+    
+    cy.on('mouseover', 'node, edge', (event) => {
+        const el = event.target;
+        let text = "";
+        if (el.hasClass('highlight-betweenness')) text = "High Betweenness: A critical bridge or bottleneck. Many system paths must flow through this node.";
+        else if (el.hasClass('highlight-interdependence')) text = "Cross-Agent Interdependence: Marks a critical coordination boundary where a shared resource relies on a handoff between two distinct agents.";
+        else if (el.hasClass('highlight-cycle')) text = "Feedback Cycle: A continuous loop of functions and resources. Changes here can cascade through the loop.";
+        
+        if (text) { elements.tooltip.textContent = text; elements.tooltip.hidden = false; }
+    });
+
+    cy.on('mousemove', (event) => {
+        if (!elements.tooltip.hidden && event.originalEvent) {
+            elements.tooltip.style.left = (event.originalEvent.clientX + 15) + "px";
+            elements.tooltip.style.top = (event.originalEvent.clientY + 15) + "px";
+        }
+    });
+
+    cy.on('mouseout', 'node, edge', () => elements.tooltip.hidden = true);
     refreshSelection();
+    
+    cy.on('pan zoom position', updateTutorialPosition);
+    if (tutorialInitialized) {
+        checkDynamicInterdependencies();
+        updateTutorialPosition();
+    }
 }
 
-function syncAllocationsFromGraph(agentIds) {
-    const previous = new Map(Object.entries(model.GraphData.Agents)
-        .map(([agentName, agent]) => [agentName, JSON.stringify(agent.Authority)]));
-    const ownerByNode = new Map();
-    for (const [agentName, agentId] of agentIds) {
-        const parent = cy.getElementById(agentId);
-        parent.children().forEach((child) => {
-            ownerByNode.set(child.data("modelId"), agentName);
+function syncAllocationForDraggedNode(cyNode) {
+    const nodeId = cyNode?.data?.('modelId');
+    const modelNode = nodeId ? model.GraphData.Nodes[nodeId] : null;
+    if (!nodeId || !modelNode || !isWorkFunction(modelNode)) return false;
+
+    const existingAssignments = getAssignedAgentNames(nodeId);
+    const currentPrimary = existingAssignments[0] || null;
+    const parent = cyNode.parent();
+    const nextPrimary = parent.length && parent.data('kind') === 'agent'
+        ? parent.data('agentName')
+        : null;
+
+    // A move within its current agent box is only a layout change; preserve
+    // intentional multi-agent assignments. Dropping into a different agent
+    // box explicitly changes the active assignment to that single agent.
+    if (nextPrimary === currentPrimary) return false;
+
+    for (const agent of Object.values(model.GraphData.Agents)) {
+        agent.Authority = agent.Authority.filter((id) => id !== nodeId);
+    }
+    if (nextPrimary && model.GraphData.Agents[nextPrimary]) {
+        model.GraphData.Agents[nextPrimary].Authority.push(nodeId);
+        if (!modelNode.UserData || typeof modelNode.UserData !== 'object' || Array.isArray(modelNode.UserData)) modelNode.UserData = {};
+        const capable = new Set(Array.isArray(modelNode.UserData.CapableAgents) ? modelNode.UserData.CapableAgents : []);
+        capable.add(nextPrimary);
+        modelNode.UserData.CapableAgents = [...capable];
+    }
+
+    const nextAssignments = nextPrimary ? [nextPrimary] : [];
+    cyNode.data('assignedAgents', nextAssignments);
+    return true;
+}
+
+function reverseEdge(edgeIndex) {
+    const edge = model.GraphData.Edges[edgeIndex];
+    const temp = edge.Source;
+    edge.Source = edge.Target;
+    edge.Target = temp;
+    renderGraph();
+    syncEditor();
+    setStatus(`Reversed edge to ${edge.Source} → ${edge.Target}`);
+}
+
+function clearAnalysis() {
+    if (!cy) return;
+    cy.elements().removeClass('dimmed highlight-interdependence highlight-betweenness highlight-cycle');
+    cy.elements().removeStyle(); 
+    setStatus("Analysis cleared.");
+}
+
+function assignedAgentsForCyNode(node) {
+    const assigned = node?.data?.('assignedAgents');
+    if (Array.isArray(assigned) && assigned.length) return assigned;
+
+    // Backward-compatible fallback for graph elements created before the
+    // explicit assignedAgents Cytoscape data field was added.
+    const parentId = node?.data?.('parent');
+    if (!parentId || !cy) return [];
+    const parent = cy.getElementById(parentId);
+    const agentName = parent.empty() ? null : parent.data('agentName');
+    return agentName ? [agentName] : [];
+}
+
+function getInterdependencies() {
+    if (!cy) return [];
+    const resources = cy.nodes("[kind = 'resource']");
+    let results = [];
+    
+    resources.forEach(resource => {
+        const connectedAgents = new Set();
+        const agentsList = [];
+        
+        resource.connectedEdges().forEach(edge => {
+            const neighbor = edge.source().id() === resource.id() ? edge.target() : edge.source();
+            assignedAgentsForCyNode(neighbor).forEach((agentName) => {
+                if (!connectedAgents.has(agentName)) {
+                    connectedAgents.add(agentName);
+                    agentsList.push(agentName);
+                }
+            });
         });
+        
+        if (connectedAgents.size >= 2) {
+            results.push({
+                id: resource.id(),
+                modelId: resource.data('modelId'),
+                name: resource.data('label') || resource.data('modelId'),
+                agents: agentsList,
+                x: resource.position('x')
+            });
+        }
+    });
+    
+    return results.sort((a, b) => a.x - b.x);
+}
+
+function showTutorialForCurrentInterdep() {
+    if (!isTutorialMode || activeInterdependencies.length === 0 || currentInterdepIndex >= activeInterdependencies.length) {
+        elements.tutorialPanel.hidden = true;
+        return;
     }
-    for (const agent of Object.values(model.GraphData.Agents)) agent.Authority = [];
-    for (const [nodeId, node] of Object.entries(model.GraphData.Nodes)) {
-        if (!isWorkFunction(node)) continue;
-        const owner = ownerByNode.get(nodeId);
-        if (owner) model.GraphData.Agents[owner].Authority.push(nodeId);
+    
+    const current = activeInterdependencies[currentInterdepIndex];
+    cy.elements().removeClass('highlight-interdependence dimmed');
+    cy.elements().addClass('dimmed');
+    
+    const resNode = cy.getElementById(current.id);
+    if (resNode.empty()) {
+        currentInterdepIndex++;
+        showTutorialForCurrentInterdep();
+        return;
     }
-    return Object.entries(model.GraphData.Agents)
-        .some(([agentName, agent]) => previous.get(agentName) !== JSON.stringify(agent.Authority));
+    
+    resNode.removeClass('dimmed');
+    const connectedEdges = resNode.connectedEdges();
+    const sharedEdges = connectedEdges.filter(edge => {
+        const neighbor = edge.source().id() === resNode.id() ? edge.target() : edge.source();
+        return assignedAgentsForCyNode(neighbor).length > 0;
+    });
+    sharedEdges.removeClass('dimmed').addClass('highlight-interdependence');
+    sharedEdges.connectedNodes().removeClass('dimmed');
+
+    const agentText = current.agents.length === 2 ? `${current.agents[0]} and ${current.agents[1]}` : current.agents.join(", ");
+    elements.tutorialDynamicText.textContent = `"${current.name}" is being shared between ${agentText}. Consider what coordination functions each would need to perform to enable greater coordination between them.`;
+
+    const customFunctionResourceName = document.querySelector("#custom-function-resource-name");
+    if (customFunctionResourceName) {
+        customFunctionResourceName.textContent = current.name;
+    }
+
+    elements.tutorialPanel.hidden = false;
+    document.getElementById('tutorial-default').hidden = true;
+    
+    elements.tutorialNextBtn.hidden = (currentInterdepIndex >= activeInterdependencies.length - 1);
+    
+    updateTutorialPosition();
+}
+
+function updateTutorialPosition() {
+    if (elements.tutorialPanel.hidden || activeInterdependencies.length === 0) return;
+    const current = activeInterdependencies[currentInterdepIndex];
+    if (!cy) return;
+    const node = cy.getElementById(current.id);
+    if (!node || node.empty()) return;
+    
+    const pos = node.renderedPosition();
+    const canvasRect = elements.canvas.getBoundingClientRect();
+    
+    elements.tutorialPanel.style.left = `${canvasRect.left + pos.x + 30}px`;
+    elements.tutorialPanel.style.top = `${canvasRect.top + pos.y - 50 + window.scrollY}px`;
+}
+
+function checkDynamicInterdependencies() {
+    if (!isTutorialMode || !tutorialInitialized) return;
+    const currentInterdeps = getInterdependencies();
+    const newInterdeps = currentInterdeps.filter(dep => !acknowledgedInterdeps.has(dep.id));
+    
+    if (newInterdeps.length > 0) {
+        activeInterdependencies = newInterdeps;
+        currentInterdepIndex = 0;
+        showTutorialForCurrentInterdep();
+    }
+}
+
+function addCoordinationFunctionAndResource(functionName, resourceName, dropPosition) {
+    const cleanFunctionName = String(functionName || "").trim();
+    const cleanResourceName = String(resourceName || "").trim();
+    if (!cleanFunctionName) throw new Error("Enter a name for the coordination function.");
+    if (!cleanResourceName) throw new Error("Enter a name for the output resource.");
+
+    const nodes = model.GraphData.Nodes;
+    const funcBase = "Coordination_" + cleanFunctionName.replace(/\s+/g, "");
+    const funcId = uniqueKey(funcBase, nodes);
+    nodes[funcId] = {
+        Type: "SynchronyFunction",
+        UserData: { FullName: cleanFunctionName, Duration: 0 }
+    };
+
+    const resBase = "Resource_" + cleanResourceName.replace(/\s+/g, "");
+    const resId = uniqueKey(resBase, nodes);
+    nodes[resId] = {
+        Type: "BaseEnvironmentResource",
+        UserData: { FullName: cleanResourceName }
+    };
+
+    const positionMap = isLayeredView ? layeredNodePositions : nodePositions;
+    positionMap.set(funcId, { x: dropPosition.x, y: dropPosition.y });
+    positionMap.set(resId, { x: dropPosition.x, y: dropPosition.y + 120 });
+
+    model.GraphData.Edges.push({
+        Source: funcId,
+        Target: resId,
+        UserData: { QOS: "" }
+    });
+
+    renderGraph();
+    syncEditor();
+    setStatus(`Added coordination function '${cleanFunctionName}' and resource '${cleanResourceName}'`);
+
+    // This also lets the tutorial notice any interdependency affected by the edit.
+    checkDynamicInterdependencies();
+}
+
+function addCustomFunctionChip(rawName) {
+    const name = String(rawName || "").trim();
+    if (!name) return false;
+
+    const list = document.querySelector("#custom-function-list");
+    if (!list) {
+        setStatus("The custom-function list is missing. Replace index.html with the matching version in this ZIP.", "error");
+        return false;
+    }
+
+    const duplicate = Array.from(list.querySelectorAll(".draggable-function"))
+        .some((item) => String(item.dataset.type || "").trim().toLowerCase() === name.toLowerCase());
+    if (duplicate) {
+        setStatus(`"${name}" is already available in the tutorial pane.`, "error");
+        return false;
+    }
+
+    const item = document.createElement("div");
+    item.className = "draggable-function custom-function user-defined-function";
+    item.draggable = true;
+    item.dataset.type = name;
+    item.dataset.customFunction = "true";
+    item.setAttribute("role", "button");
+    item.setAttribute("aria-label", `Drag custom function ${name} into the graph`);
+    item.textContent = name;
+    item.title = `Drag "${name}" into the graph`;
+    list.appendChild(item);
+
+    setStatus(`Created "${name}". Drag its tile from the tutorial pane onto the graph.`);
+    return true;
+}
+
+function submitCustomFunctionName() {
+    const input = document.querySelector("#custom-function-name");
+    if (!input) {
+        setStatus("The custom-function input is missing. Replace index.html with the matching version in this ZIP.", "error");
+        return;
+    }
+    const name = input.value.trim();
+    if (!name) {
+        setStatus("Type a name for your coordination function first.", "error");
+        input.focus();
+        return;
+    }
+    if (addCustomFunctionChip(name)) {
+        input.value = "";
+        input.focus();
+    }
+}
+
+// A form submit handles both Enter and the Add button consistently.
+const customFunctionForm = document.querySelector("#custom-function-form");
+if (customFunctionForm) {
+    customFunctionForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        submitCustomFunctionName();
+    });
+}
+
+// Native drag preview: use the real, styled tile. Do not create an off-screen
+// clone (Safari can render that as a text fragment or a distorted ghost).
+document.addEventListener("dragstart", (event) => {
+    const origin = event.target instanceof Element ? event.target : null;
+    const item = origin?.closest(".draggable-function[draggable='true']");
+    if (!item || !event.dataTransfer) return;
+
+    const functionName = String(item.dataset.type || item.textContent || "").trim();
+    if (!functionName || functionName === "__CUSTOM_FUNCTION__") {
+        event.preventDefault();
+        return;
+    }
+
+    event.dataTransfer.clearData();
+    // text/plain is the most interoperable format; the private type is a backup.
+    event.dataTransfer.setData("text/plain", functionName);
+    try {
+        event.dataTransfer.setData("application/x-jsat-function", functionName);
+    } catch (_) {
+        // Some Safari versions only allow the standard text/plain type.
+    }
+    event.dataTransfer.effectAllowed = "copy";
+
+    // Capture the actual rendered chip to avoid the browser's text-only ghost.
+    const rect = item.getBoundingClientRect();
+    try {
+        event.dataTransfer.setDragImage(item, Math.min(24, rect.width / 2), rect.height / 2);
+    } catch (_) {
+        // Fall back to the browser's native preview if setDragImage is unavailable.
+    }
+});
+
+// The tutorial panel is positioned over the graph and can intercept pointer
+// events. Listen at document level, then accept drops by pointer coordinates
+// only when they fall inside the actual Cytoscape canvas.
+function pointerIsInsideGraph(event) {
+    const rect = elements.canvas.getBoundingClientRect();
+    return event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom;
+}
+
+document.addEventListener("dragover", (event) => {
+    if (!pointerIsInsideGraph(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+});
+
+document.addEventListener("drop", (event) => {
+    if (!pointerIsInsideGraph(event)) return;
+    event.preventDefault();
+    if (!cy || !event.dataTransfer) return;
+
+    let functionName = "";
+    try {
+        functionName = event.dataTransfer.getData("application/x-jsat-function");
+    } catch (_) {
+        // Use text/plain below.
+    }
+    if (!functionName) functionName = event.dataTransfer.getData("text/plain");
+    functionName = String(functionName || "").trim();
+    if (!functionName || functionName === "__CUSTOM_FUNCTION__") return;
+
+    const rect = elements.canvas.getBoundingClientRect();
+    const renderedX = event.clientX - rect.left;
+    const renderedY = event.clientY - rect.top;
+    const dropPosition = {
+        x: (renderedX - cy.pan("x")) / cy.zoom(),
+        y: (renderedY - cy.pan("y")) / cy.zoom()
+    };
+
+    const resourceName = window.prompt(
+        `Enter a name for the output resource of '${functionName}':\n(Leave blank to cancel)`
+    );
+    if (!resourceName || !resourceName.trim()) return;
+
+    addCoordinationFunctionAndResource(functionName, resourceName, dropPosition);
+});
+
+function analyzeInterdependence() {
+    if (!cy) return;
+    clearAnalysis();
+    
+    let interdependentEdges = cy.collection();
+    const resources = cy.nodes("[kind = 'resource']");
+    
+    resources.forEach(resource => {
+        const connectedEdges = resource.connectedEdges();
+        const connectedAgents = new Set();
+        
+        connectedEdges.forEach(edge => {
+            const neighbor = edge.source().id() === resource.id() ? edge.target() : edge.source();
+            assignedAgentsForCyNode(neighbor).forEach((agentName) => connectedAgents.add(agentName));
+        });
+        
+        if (connectedAgents.size >= 2) {
+            const sharedEdges = connectedEdges.filter(edge => {
+                const neighbor = edge.source().id() === resource.id() ? edge.target() : edge.source();
+                return assignedAgentsForCyNode(neighbor).length > 0;
+            });
+            interdependentEdges = interdependentEdges.union(sharedEdges);
+        }
+    });
+
+    if (interdependentEdges.length === 0) {
+        setStatus("No interdependence found (no resources are shared between different agents).");
+        return;
+    }
+
+    cy.elements().addClass('dimmed');
+    interdependentEdges.removeClass('dimmed').addClass('highlight-interdependence');
+    interdependentEdges.connectedNodes().removeClass('dimmed');
+    
+    setStatus(`Interdependence: Highlighted shared resources acting as bridges between different agents.`);
+    
+    if (isLayeredView && isTutorialMode) {
+        tutorialInitialized = true;
+        acknowledgedInterdeps.clear();
+        activeInterdependencies = getInterdependencies();
+        if (activeInterdependencies.length > 0) {
+            currentInterdepIndex = 0;
+            showTutorialForCurrentInterdep();
+        } else {
+            elements.tutorialPanel.hidden = true;
+        }
+    }
+}
+
+function analyzeCycles() {
+    if (!cy) return;
+    clearAnalysis();
+    
+    const modelElements = cy.elements("[kind != 'agent'][kind != 'placeholder'][kind != 'layer-bg']");
+    const nodes = modelElements.nodes().toArray();
+    const simpleCycles = [];
+    
+    nodes.forEach(startNode => {
+        const stack = [{ node: startNode, nodePath: [startNode], edgePath: [] }];
+        while(stack.length > 0) {
+            const current = stack.pop();
+            const outEdges = current.node.outgoers('edge').intersection(modelElements);
+            outEdges.forEach(edge => {
+                const target = edge.target();
+                if (target.id() === startNode.id()) {
+                    simpleCycles.push({ nodes: current.nodePath, edges: [...current.edgePath, edge] });
+                } else if (target.id() > startNode.id()) {
+                    if (!current.nodePath.some(n => n.id() === target.id())) {
+                        stack.push({ node: target, nodePath: [...current.nodePath, target], edgePath: [...current.edgePath, edge] });
+                    }
+                }
+            });
+        }
+    });
+
+    if (simpleCycles.length === 0) { setStatus("No functional cycles or feedback loops found."); return; }
+
+    const colors = ["#c95e43", "#176b5a", "#b18a37", "#53625c", "#bd6b49", "#8fa99a", "#a34730"];
+    let allCycleElements = cy.collection();
+    
+    simpleCycles.sort((a, b) => a.nodes.length - b.nodes.length);
+    simpleCycles.forEach((cycle, index) => {
+        const color = colors[index % colors.length];
+        const cycleCollection = cy.collection(cycle.nodes).union(cy.collection(cycle.edges));
+        cycleCollection.addClass('highlight-cycle');
+        cycleCollection.style({ 'border-color': color, 'line-color': color, 'target-arrow-color': color });
+        allCycleElements = allCycleElements.union(cycleCollection);
+    });
+
+    cy.elements().addClass('dimmed');
+    allCycleElements.removeClass('dimmed');
+    setStatus(`Cycles: Highlighted ${simpleCycles.length} distinct feedback loop(s) in different colors.`);
+}
+
+function analyzeBetweenness() {
+    if (!cy) return;
+    clearAnalysis();
+    
+    const bc = cy.elements().betweennessCentrality();
+    const nodes = cy.nodes("[kind != 'agent'][kind != 'placeholder'][kind != 'layer-bg']");
+    if (nodes.length === 0) return;
+
+    nodes.forEach(n => n.data('bc_score', bc.betweenness(n)));
+    const sortedNodes = nodes.sort((a, b) => b.data('bc_score') - a.data('bc_score'));
+    const countToHighlight = Math.max(1, Math.min(4, Math.ceil(nodes.length * 0.15)));
+    const highNodes = sortedNodes.slice(0, countToHighlight).filter(n => n.data('bc_score') > 0);
+
+    if (highNodes.length === 0) { setStatus("High Betweenness: Graph is too linear/disconnected to have central bottlenecks."); return; }
+
+    cy.elements().addClass('dimmed');
+    highNodes.removeClass('dimmed').addClass('highlight-betweenness');
+    setStatus(`High Betweenness: Highlighted ${highNodes.length} node(s) acting as critical bridges or bottlenecks in the system.`);
 }
 
 function setModel(value, fileName = activeFileName) {
+    const switchingFile = !model || fileName !== activeFileName;
+    if (switchingFile) {
+        // Preserve the outgoing file's layout before changing the active key.
+        if (cy) {
+            captureCurrentGraphViewState();
+            closeNodeContextMenu();
+            cy.destroy();
+            cy = null;
+            dragAndDrop = null;
+        }
+        nodePositions.clear();
+        layeredNodePositions.clear();
+        savedGraphViewports.standard = null;
+        savedGraphViewports.layered = null;
+        hasRenderedView.standard = false;
+        hasRenderedView.layered = false;
+        tutorialInitialized = false;
+        elements.tutorialPanel.hidden = true;
+        activeFileName = fileName;
+        loadPersistedLayout(fileName);
+    }
     model = validateModel(value);
     activeFileName = fileName;
-    renderGraph();
-    syncEditor();
+    refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+    renderGraph(); syncEditor();
     elements.runSimulation.disabled = !simulationEnabled;
     setStatus(`Loaded ${activeFileName}`);
 }
@@ -414,215 +1399,384 @@ function loadFile(file) {
     if (!file) return;
     const reader = new FileReader();
     reader.addEventListener("load", () => {
-        try {
-            const parsed = JSON.parse(String(reader.result));
-            setModel(parsed, file.name);
-        } catch (error) {
-            setStatus(error.message, "error");
-        }
+        try { setModel(JSON.parse(String(reader.result)), file.name); } 
+        catch (error) { setStatus(error.message, "error"); }
     });
-    reader.addEventListener("error", () => {
-        setStatus(`Could not read ${file.name}.`, "error");
-    });
+    reader.addEventListener("error", () => setStatus(`Could not read ${file.name}.`, "error"));
     reader.readAsText(file);
 }
 
 function uniqueKey(base, keys) {
-    let key = base;
-    let index = 2;
-    while (Object.hasOwn(keys, key)) {
-        key = `${base}_${index}`;
-        index += 1;
-    }
+    let key = base; let index = 2;
+    while (Object.hasOwn(keys, key)) { key = `${base}_${index}`; index += 1; }
     return key;
 }
 
 function addNode() {
-    const nodes = model.GraphData.Nodes;
-    const id = uniqueKey("NewFunction", nodes);
-    nodes[id] = {
-        Type: "DistributedWorkFunction",
-        UserData: { FullName: id, Duration: 0 }
-    };
-    renderGraph();
-    syncEditor();
-    setStatus(`Added node "${id}"`);
+    const nodes = model.GraphData.Nodes; const id = uniqueKey("NewFunction", nodes);
+    nodes[id] = { Type: "DistributedWorkFunction", UserData: { FullName: id, Duration: 0, JSATLayer: "distributed-work" } };
+    renderGraph(); syncEditor(); setStatus(`Added node "${id}"`);
 }
-
 function addAgent() {
-    const agents = model.GraphData.Agents;
-    const name = uniqueKey("NewAgent", agents);
+    const agents = model.GraphData.Agents; const name = uniqueKey("NewAgent", agents);
     agents[name] = { Authority: [] };
-    renderGraph();
-    syncEditor();
-    setStatus(`Added agent "${name}"`);
+    renderGraph(); syncEditor(); setStatus(`Added agent "${name}"`);
+}
+function addResource() {
+    const nodes = model.GraphData.Nodes; const id = uniqueKey("NewResource", nodes);
+    nodes[id] = { Type: "BaseEnvironmentResource", UserData: { FullName: id, JSATLayer: "taskwork-resources" } };
+    renderGraph(); syncEditor(); setStatus(`Added resource "${id}"`);
 }
 
 function addEdge() {
-    const selectedNodes = cy.$("node:selected").filter((node) => node.data("modelId"));
-    if (selectedNodes.length !== 2) {
+    if (!cy || nodeSelectionOrder.length !== 2) {
         setStatus("Select exactly two graph nodes to add an edge.", "error");
         return;
     }
-    const source = selectedNodes[0].data("modelId");
-    const target = selectedNodes[1].data("modelId");
+
+    const sourceNode = cy.getElementById(nodeSelectionOrder[0].id());
+    const targetNode = cy.getElementById(nodeSelectionOrder[1].id());
+    const source = sourceNode.data("modelId");
+    const target = targetNode.data("modelId");
+    if (!source || !target || sourceNode.empty() || targetNode.empty()) {
+        setStatus("Only two model nodes can be connected.", "error");
+        return;
+    }
+
+    // Add the model edge and its Cytoscape edge in-place. No graph rebuild means
+    // every node keeps its exact current x/y coordinate, pan, and zoom.
+    const edgeIndex = model.GraphData.Edges.length;
     model.GraphData.Edges.push({ Source: source, Target: target, UserData: { QOS: "" } });
-    renderGraph();
+    cy.add({
+        group: "edges",
+        data: {
+            id: `model-edge-${edgeIndex}`,
+            modelIndex: edgeIndex,
+            source: sourceNode.id(),
+            target: targetNode.id(),
+            sourceModelId: source,
+            targetModelId: target
+        }
+    });
+
     syncEditor();
-    setStatus(`Added edge ${source} → ${target}`);
+    setStatus(`Added edge ${source} → ${target}; node coordinates were preserved.`);
+    // Leave the graph exactly where it is; clear the selection for the next link.
+    cy.$(":selected").unselect();
+    nodeSelectionOrder = [];
+    updateEdgeButton();
+    refreshSelection();
+    persistLayout();
+    checkDynamicInterdependencies();
 }
 
 function deleteSelected() {
     const selected = cy.$(":selected");
-    if (selected.length === 0) {
-        setStatus("Select at least one graph element to delete.", "error");
-        return;
-    }
-
-    const nodeIds = new Set();
-    const edgeIndexes = new Set();
-    const agentNames = new Set();
+    if (selected.length === 0) { setStatus("Select at least one graph element to delete.", "error"); return; }
+    const nodeIds = new Set(); const edgeIndexes = new Set(); const agentNames = new Set();
     selected.forEach((element) => {
         if (element.isEdge()) {
             const index = Number(element.id().replace("model-edge-", ""));
             if (Number.isInteger(index)) edgeIndexes.add(index);
-        } else if (element.data("kind") === "agent") {
-            agentNames.add(element.data("agentName"));
-        } else if (element.data("modelId")) {
-            nodeIds.add(element.data("modelId"));
-        }
+        } else if (element.data("kind") === "agent") agentNames.add(element.data("agentName"));
+        else if (element.data("modelId")) nodeIds.add(element.data("modelId"));
     });
-
     for (const name of agentNames) delete model.GraphData.Agents[name];
-    for (const id of nodeIds) delete model.GraphData.Nodes[id];
-    for (const agent of Object.values(model.GraphData.Agents)) {
-        agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
+    if (agentNames.size) {
+        Object.values(model.GraphData.Nodes).forEach((node) => {
+            if (!Array.isArray(node?.UserData?.CapableAgents)) return;
+            node.UserData.CapableAgents = node.UserData.CapableAgents.filter((name) => !agentNames.has(name));
+            if (node.UserData.CapableAgents.length === 0) delete node.UserData.CapableAgents;
+        });
     }
-    model.GraphData.Edges = model.GraphData.Edges.filter((edge, index) =>
-        !edgeIndexes.has(index) && !nodeIds.has(edge.Source) && !nodeIds.has(edge.Target)
-    );
-    renderGraph();
-    syncEditor();
-    setStatus("Selected graph elements deleted");
+    for (const id of nodeIds) {
+        delete model.GraphData.Nodes[id];
+        nodePositions.delete(id);
+        layeredNodePositions.delete(id);
+    }
+    for (const agent of Object.values(model.GraphData.Agents)) agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
+    model.GraphData.Edges = model.GraphData.Edges.filter((edge, index) => !edgeIndexes.has(index) && !nodeIds.has(edge.Source) && !nodeIds.has(edge.Target));
+    refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+    renderGraph(); syncEditor(); setStatus("Selected graph elements deleted");
 }
 
 function applyJson() {
-    try {
-        setModel(JSON.parse(elements.jsonEditor.value));
-    } catch (error) {
-        setStatus(`JSON was not applied: ${error.message}`, "error");
-    }
+    try { setModel(JSON.parse(elements.jsonEditor.value)); } 
+    catch (error) { setStatus(`JSON was not applied: ${error.message}`, "error"); }
 }
 
 function downloadJson() {
     const blob = new Blob([`${JSON.stringify(model, null, 2)}\n`], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = url;
-    link.download = activeFileName.replace(/\.json$/i, "") + "-edited.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    link.href = url; link.download = activeFileName.replace(/\.json$/i, "") + "-edited.json";
+    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus("Downloaded edited JSON");
 }
 
 async function runSimulation() {
-    elements.runSimulation.disabled = true;
-    elements.viewResults.hidden = true;
-    setStatus("Running WMC simulation…", "loading");
+    elements.runSimulation.disabled = true; elements.viewResults.hidden = true; setStatus("Running WMC simulation…", "loading");
     try {
-        setModel(JSON.parse(elements.jsonEditor.value));
-        setStatus("Running WMC simulation…", "loading");
-        const response = await fetch("/api/runs", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(model)
-        });
+        setModel(JSON.parse(elements.jsonEditor.value)); setStatus("Running WMC simulation…", "loading");
+        const response = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(model) });
         const result = await response.json();
-        if (!response.ok) {
-            throw new Error(result.error || `Simulation failed (${response.status}).`);
-        }
-        if (resultsUrlTemplate) {
-            elements.viewResults.href = resultsUrlTemplate.replace(
-                "{runId}",
-                encodeURIComponent(result.runId)
-            );
-            elements.viewResults.hidden = false;
-        }
+        if (!response.ok) throw new Error(result.error || `Simulation failed (${response.status}).`);
+        if (resultsUrlTemplate) { elements.viewResults.href = resultsUrlTemplate.replace("{runId}", encodeURIComponent(result.runId)); elements.viewResults.hidden = false; }
         setStatus(`Simulation complete (${result.eventCount} action events)`);
-    } catch (error) {
-        setStatus(error.message || String(error), "error");
-    } finally {
-        elements.runSimulation.disabled = false;
-    }
+    } catch (error) { setStatus(error.message || String(error), "error"); } 
+    finally { elements.runSimulation.disabled = false; }
 }
 
 elements.valueForm.addEventListener("submit", (event) => {
     event.preventDefault();
     try {
-        saveDialogValue(elements.valueInput.value);
-        elements.valueDialog.close();
+        if (typeof saveDialogValue !== "function") return;
+        const nextDialog = saveDialogValue(elements.valueInput.value);
+        if (nextDialog) {
+            // Advance to the next naming step without closing/reopening the dialog.
+            openValueDialog(nextDialog);
+        } else {
+            elements.valueDialog.close();
+        }
     } catch (error) {
         setStatus(`Value was not saved: ${error.message || error}`, "error");
     }
 });
-elements.valueDialog.addEventListener("close", () => {
-    saveDialogValue = null;
-});
-document.querySelectorAll("[data-close-dialog]").forEach((button) => {
-    button.addEventListener("click", () => button.closest("dialog").close());
-});
+elements.valueDialog.addEventListener("close", () => { saveDialogValue = null; });
+document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => button.closest("dialog").close()));
 
 elements.openFile.addEventListener("click", () => elements.fileInput.click());
 elements.fileInput.addEventListener("change", (event) => loadFile(event.target.files[0]));
 elements.addNode.addEventListener("click", addNode);
+elements.addResource.addEventListener("click", addResource);
 elements.addAgent.addEventListener("click", addAgent);
 elements.addEdge.addEventListener("click", addEdge);
 elements.deleteSelected.addEventListener("click", deleteSelected);
 elements.applyJson.addEventListener("click", applyJson);
 elements.formatJson.addEventListener("click", () => {
-    try {
-        elements.jsonEditor.value = JSON.stringify(JSON.parse(elements.jsonEditor.value), null, 2);
-        setStatus("JSON formatted");
-    } catch (error) {
-        setStatus(`JSON is invalid: ${error.message}`, "error");
-    }
+    try { elements.jsonEditor.value = JSON.stringify(JSON.parse(elements.jsonEditor.value), null, 2); setStatus("JSON formatted"); } 
+    catch (error) { setStatus(`JSON is invalid: ${error.message}`, "error"); }
 });
 elements.download.addEventListener("click", downloadJson);
 elements.runSimulation.addEventListener("click", runSimulation);
+elements.analyzeInterdependence.addEventListener("click", analyzeInterdependence);
+elements.analyzeCycles.addEventListener("click", analyzeCycles);
+elements.analyzeBetweenness.addEventListener("click", analyzeBetweenness);
+elements.clearAnalysis.addEventListener("click", clearAnalysis);
+
+if (elements.groupByFunction) {
+    elements.groupByFunction.addEventListener("change", () => {
+        renderGraph();
+        const selectedType = elements.groupByFunction.value;
+        if (!selectedType) {
+            setStatus("Function grouping is off");
+            return;
+        }
+        const count = Object.values(model?.GraphData?.Nodes || {}).filter((node) =>
+            String(node?.UserData?.NodeType || "").trim() === selectedType
+        ).length;
+        setStatus(count ? `Grouped ${count} node(s) by function: ${selectedType}` : `No nodes are assigned to ${selectedType}`);
+    });
+}
+
+elements.toggleLayers.addEventListener("click", () => {
+    isLayeredView = !isLayeredView;
+    elements.toggleLayers.textContent = isLayeredView ? "JSAT Layered View: ON" : "JSAT Layered View: OFF";
+    renderGraph();
+});
+
+elements.toggleTutorial.addEventListener("click", () => {
+    isTutorialMode = !isTutorialMode;
+    elements.toggleTutorial.textContent = isTutorialMode ? "Tutorial Prompts: ON" : "Tutorial Prompts: OFF";
+    
+    if (!isTutorialMode) {
+        elements.tutorialPanel.hidden = true;
+        tutorialInitialized = false;
+    }
+});
+
+elements.tutorialNextBtn.addEventListener('click', () => {
+    const current = activeInterdependencies[currentInterdepIndex];
+    if (current) acknowledgedInterdeps.add(current.id);
+    currentInterdepIndex++;
+    if (currentInterdepIndex >= activeInterdependencies.length) {
+        elements.tutorialPanel.hidden = true;
+        clearAnalysis();
+    } else {
+        showTutorialForCurrentInterdep();
+    }
+});
+
+elements.tutorialDismissBtn.addEventListener('click', () => {
+    const current = activeInterdependencies[currentInterdepIndex];
+    if (current) acknowledgedInterdeps.add(current.id);
+    elements.tutorialPanel.hidden = true;
+    clearAnalysis();
+});
 
 async function initialize() {
     let settingsError = null;
     try {
         const response = await fetch("/api/config");
-        if (response.status !== 404 && !response.ok) {
-            throw new Error(`Could not load server settings (${response.status}).`);
-        }
+        if (response.status !== 404 && !response.ok) throw new Error(`Could not load server settings (${response.status}).`);
         if (response.status !== 404) {
-            const config = await response.json();
-            simulationEnabled = config.simulationEnabled === true;
+            const config = await response.json(); simulationEnabled = config.simulationEnabled === true;
             resultsUrlTemplate = typeof config.resultsUrl === "string" ? config.resultsUrl : null;
-            elements.runSimulation.hidden = !simulationEnabled;
-            elements.runSimulation.disabled = !simulationEnabled || !model;
+            elements.runSimulation.hidden = !simulationEnabled; elements.runSimulation.disabled = !simulationEnabled || !model;
         }
-    } catch (error) {
-        settingsError = `Server settings are unavailable: ${error.message || error}`;
-    }
-
+    } catch (error) { settingsError = `Server settings are unavailable: ${error.message || error}`; }
     try {
         const response = await fetch(modelUrl);
-        if (!response.ok) {
-            throw new Error(`Could not load the example model (${response.status}).`);
-        }
+        if (!response.ok) throw new Error(`Could not load the example model (${response.status}).`);
         setModel(await response.json(), "example-model.json");
-        if (settingsError) {
-            setStatus(`Loaded example-model.json. ${settingsError}`, "error");
-        }
-    } catch (error) {
-        setStatus(
-            `Could not load the example model: ${error.message || error}. Open a JSON model to begin.`,
-            "error"
-        );
-    }
+        if (settingsError) setStatus(`Loaded example-model.json. ${settingsError}`, "error");
+    } catch (error) { setStatus(`Could not load the example model: ${error.message || error}. Open a JSON model to begin.`, "error"); }
 }
 
+// --- Custom Node Context Menu Handlers ---
+// Suppress the browser's native menu over the graph so right-click is reserved
+// for the Cytoscape node editor. The cxttap handler above opens the actual form.
+if (elements.canvas) {
+    elements.canvas.addEventListener("contextmenu", (event) => {
+        // The graph owns right-click behavior; suppress the browser menu here.
+        event.preventDefault();
+    });
+}
+
+if (elements.nodeContextCancel) {
+    elements.nodeContextCancel.addEventListener("click", closeNodeContextMenu);
+}
+
+if (elements.nodeContextForm) {
+    elements.nodeContextForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const modelId = currentNodeForMenu;
+        if (!modelId || !model) return;
+
+        const node = model.GraphData.Nodes[modelId];
+        if (!node) {
+            closeNodeContextMenu();
+            return;
+        }
+        if (!node.UserData || typeof node.UserData !== "object" || Array.isArray(node.UserData)) {
+            node.UserData = {};
+        }
+
+        const selectedLayer = JSAT_LAYER_BY_KEY.get(elements.modelElementTypeInput.value);
+        if (!selectedLayer) {
+            setStatus("Choose one of the four JSAT layers for Model element type.", "error");
+            elements.modelElementTypeInput.focus();
+            return;
+        }
+
+        const durationValue = elements.nodeDurationInput.value.trim();
+        const duration = durationValue === "" ? 0 : Number(durationValue);
+        if (!Number.isFinite(duration) || duration < 0) {
+            elements.nodeDurationInput.setCustomValidity("Enter a finite, non-negative duration.");
+            elements.nodeDurationInput.reportValidity();
+            return;
+        }
+        elements.nodeDurationInput.setCustomValidity("");
+
+        node.UserData.FullName = elements.nodeNameInput.value.trim() || modelId;
+        node.Type = selectedLayer.modelType;
+        node.UserData.JSATLayer = selectedLayer.key;
+
+        // NodeType is a separate, user-defined macrocognitive category used
+        // exclusively by the Group by function visual overlay.
+        const macrocognitiveNodeType = elements.nodeTypeInput.value.trim();
+        if (macrocognitiveNodeType) node.UserData.NodeType = macrocognitiveNodeType;
+        else delete node.UserData.NodeType;
+
+        node.UserData.Duration = duration;
+
+        if (isWorkFunction(node)) {
+            const { capableAgents, assignedAgents } = readAgentRolesFromMenu();
+            const normalizedCapableAgents = [...new Set([...capableAgents, ...assignedAgents])];
+            if (normalizedCapableAgents.length) node.UserData.CapableAgents = normalizedCapableAgents;
+            else delete node.UserData.CapableAgents;
+
+            // The existing GraphData.Agents[*].Authority arrays encode active
+            // assignment. A function ID may appear in more than one Authority
+            // array to represent shared performance by multiple agents.
+            Object.values(model.GraphData.Agents).forEach((agent) => {
+                agent.Authority = agent.Authority.filter((id) => id !== modelId);
+            });
+            assignedAgents.forEach((agentName) => {
+                const agent = model.GraphData.Agents[agentName];
+                if (agent && !agent.Authority.includes(modelId)) agent.Authority.push(modelId);
+            });
+        } else {
+            // Resources are not directly allocated as work functions.
+            Object.values(model.GraphData.Agents).forEach((agent) => {
+                agent.Authority = agent.Authority.filter((id) => id !== modelId);
+            });
+            delete node.UserData.CapableAgents;
+        }
+
+        closeNodeContextMenu();
+        refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+        syncEditor();
+        renderGraph();
+        setStatus(`Updated properties for ${modelId}`);
+    });
+}
+
+// Keep capability and assignment selections logically consistent: an agent
+// cannot be assigned a function unless it is also marked as capable.
+if (elements.agentRolesList) {
+    elements.agentRolesList.addEventListener('change', (event) => {
+        const input = event.target.closest('input[data-agent-role]');
+        if (!input) return;
+        const row = input.closest('.agent-role-row');
+        if (!row) return;
+        const capableInput = row.querySelector('input[data-agent-role="capable"]');
+        const assignedInput = row.querySelector('input[data-agent-role="assigned"]');
+        if (input.dataset.agentRole === 'assigned' && input.checked && capableInput) {
+            capableInput.checked = true;
+        } else if (input.dataset.agentRole === 'capable' && !input.checked && assignedInput) {
+            assignedInput.checked = false;
+        }
+    });
+}
+
+if (elements.modelElementTypeInput) {
+    elements.modelElementTypeInput.addEventListener('change', () => {
+        if (!currentNodeForMenu || !model) return;
+        const node = model.GraphData.Nodes[currentNodeForMenu];
+        if (node) populateAgentRoleControls(currentNodeForMenu, node);
+    });
+}
+
+if (elements.agentRolesSection) {
+    elements.agentRolesSection.addEventListener('toggle', () => {
+        // Expanding the capability list changes the editor height. Re-measure
+        // and clamp it beside the same node so the Save/Cancel controls remain
+        // reachable within the viewport.
+        requestAnimationFrame(repositionCurrentNodeContextMenu);
+    });
+}
+
+// Clicking anywhere outside the popup closes it; clicking inside its form does not.
+document.addEventListener("pointerdown", (event) => {
+    const menu = elements.nodeContextMenu;
+    if (!menu || menu.hidden || menu.contains(event.target)) return;
+
+    // Do not consume right-button pointerdown on the graph. Cytoscape will
+    // dispatch cxttap for that gesture and open the editor for the hit node.
+    const isGraphRightClick = elements.canvas?.contains(event.target) && event.button === 2;
+    if (!isGraphRightClick) closeNodeContextMenu();
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && elements.nodeContextMenu && !elements.nodeContextMenu.hidden) {
+        closeNodeContextMenu();
+    }
+});
+// -----------------------------------------
+
 initialize();
+
+window.addEventListener("beforeunload", () => {
+    if (cy) captureCurrentGraphViewState();
+});

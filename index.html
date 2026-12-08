@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -5,91 +6,742 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Model Editor</title>
     <link rel="stylesheet" href="style.css">
-    <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
-    <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
-    <script src="https://unpkg.com/cytoscape-cxtmenu@3.5.0/cytoscape-cxtmenu.js"></script>
+    <link rel="stylesheet" href="style-fixes.css">
+    <style>
+        /* Single source of truth for the node editor's position and stacking.
+           It is a body-level popup positioned by app.js from the node's bounds. */
+        #node-context-menu {
+            position: fixed !important;
+            z-index: 2147483000 !important;
+            width: min(340px, calc(100vw - 20px));
+            max-height: calc(100vh - 20px);
+            max-height: calc(100dvh - 20px);
+            overflow-x: hidden;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 0;
+            border: 1px solid #bdcbc2;
+            border-radius: 12px;
+            background: #fbfcf9;
+            color: #202c2a;
+            box-shadow: 0 18px 48px rgba(22, 35, 30, .26);
+            margin: 0;
+            transform: none !important;
+        }
+        #node-context-menu[hidden] { display: none !important; }
+        #node-context-menu .node-context-header {
+            margin: 0;
+            padding: 14px 18px;
+            border-bottom: 1px solid #d5ded8;
+            background: #eef4ef;
+            color: #176b5a;
+            font-size: 11px;
+            font-weight: 750;
+            letter-spacing: .07em;
+            text-transform: uppercase;
+        }
+        #node-context-form {
+            display: grid;
+            gap: 7px;
+            padding: 16px 18px 18px;
+        }
+        #node-context-form label {
+            margin: 4px 0 0;
+            color: #53625c;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        #node-context-form input,
+        #node-context-form select {
+            width: 100%;
+            min-height: 38px;
+            padding: 8px 10px;
+            border: 1px solid #bdcbc2;
+            border-radius: 6px;
+            background: #fff;
+            color: #202c2a;
+            font: 12px "Avenir Next", Avenir, "Helvetica Neue", sans-serif;
+        }
+        #node-context-form input:focus,
+        #node-context-form select:focus {
+            outline: 2px solid #9cc9b7;
+            outline-offset: 1px;
+        }
+        #node-context-form .field-help {
+            margin: -2px 0 3px;
+            color: #72807a;
+            font-size: 10px;
+            line-height: 1.45;
+        }
+        .agent-roles-section {
+            margin: 5px 0 2px;
+            border: 1px solid #d5ded8;
+            border-radius: 8px;
+            background: #f7f9f6;
+            overflow: hidden;
+        }
+        .agent-roles-section[hidden] { display: none !important; }
+        .agent-roles-section summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-height: 38px;
+            padding: 8px 10px;
+            color: #36554b;
+            font-size: 11px;
+            font-weight: 750;
+            cursor: pointer;
+            list-style-position: inside;
+        }
+        .agent-roles-section summary::marker { color: #176b5a; }
+        .agent-roles-summary-hint {
+            margin-left: auto;
+            color: #72807a;
+            font-size: 9px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: .04em;
+        }
+        .agent-roles-content {
+            padding: 0 10px 10px;
+            border-top: 1px solid #e1e8e2;
+        }
+        .agent-roles-help {
+            margin: 8px 0;
+            color: #72807a;
+            font-size: 9px;
+            line-height: 1.4;
+        }
+        .agent-role-header,
+        .agent-role-row {
+            display: grid;
+            grid-template-columns: minmax(72px, 1fr) 104px 88px;
+            align-items: center;
+            gap: 5px;
+        }
+        .agent-role-header {
+            padding: 6px 0 5px;
+            color: #72807a;
+            font-size: 9px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .035em;
+        }
+        .agent-role-list {
+            display: grid;
+            gap: 2px;
+            max-height: 150px;
+            overflow-y: auto;
+            padding-right: 2px;
+        }
+        .agent-role-row {
+            min-height: 31px;
+            padding: 3px 5px;
+            border-radius: 5px;
+            background: rgba(255, 255, 255, .78);
+        }
+        .agent-role-name {
+            overflow: hidden;
+            color: #35483f;
+            font-size: 10px;
+            font-weight: 700;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .agent-role-check {
+            display: inline-flex !important;
+            align-items: center;
+            gap: 4px;
+            margin: 0 !important;
+            color: #53625c !important;
+            font-size: 9px !important;
+            font-weight: 600 !important;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .agent-role-check input {
+            width: 13px !important;
+            min-height: 13px !important;
+            height: 13px;
+            margin: 0;
+            padding: 0 !important;
+            accent-color: #176b5a;
+            cursor: pointer;
+        }
+        .agent-roles-empty {
+            margin: 8px 0 3px;
+            color: #8a5b35;
+            font-size: 10px;
+            line-height: 1.4;
+        }
+        #node-context-form .node-context-actions {
+            margin-top: 10px;
+        }
+        .group-by-function-control {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            min-height: 36px;
+            padding: 0 11px;
+            border: 1px solid #bdcbc2;
+            background: #fbfcf9;
+            color: #36554b;
+            font-size: 11px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .group-by-function-control select {
+            max-width: 180px;
+            min-width: 78px;
+            min-height: 30px;
+            padding: 0 20px 0 5px;
+            border: 0;
+            background: transparent;
+            color: #176b5a;
+            font: inherit;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .group-by-function-control select:focus-visible {
+            outline: 2px solid #9cc9b7;
+            outline-offset: 1px;
+        }
+        /* The stage is outside Cytoscape's owned container. Cytoscape clears
+           its own #graph children on initialization, so the grouping box must
+           remain a sibling overlay in this persistent wrapper. */
+        #graph-stage {
+            position: relative;
+            width: 100%;
+            min-width: 0;
+            isolation: isolate;
+        }
+        #graph-stage #graph {
+            position: relative;
+            z-index: 1;
+        }
+        #function-group-overlay {
+            position: absolute;
+            z-index: 20;
+            border: 2px dashed #176b5a;
+            border-radius: 13px;
+            background: rgba(237, 243, 236, .16);
+            box-shadow: inset 0 0 0 1px rgba(23, 107, 90, .10);
+            pointer-events: none;
+            transition: left .045s linear, top .045s linear, width .045s linear, height .045s linear;
+        }
+        #function-group-overlay[hidden] { display: none !important; }
+        #function-group-overlay-label {
+            position: absolute;
+            top: -14px;
+            left: 14px;
+            max-width: calc(100% - 28px);
+            overflow: hidden;
+            padding: 4px 9px;
+            border: 1px solid #176b5a;
+            border-radius: 5px;
+            background: #fbfcf9;
+            color: #176b5a;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: .07em;
+            text-overflow: ellipsis;
+            text-transform: uppercase;
+            white-space: nowrap;
+        }
+        #multi-agent-assignment-overlay {
+            position: absolute;
+            z-index: 30;
+            inset: 0;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        .multi-agent-badge {
+            position: absolute;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 19px;
+            padding: 2px 7px;
+            border: 1px solid #fbfcf9;
+            border-radius: 999px;
+            background: #176b5a;
+            color: #fff;
+            box-shadow: 0 2px 7px rgba(32, 44, 42, .2);
+            font-size: 9px;
+            font-weight: 800;
+            line-height: 1;
+            white-space: nowrap;
+            transform: translate(-100%, -50%);
+        }
+        @media (max-width: 600px) {
+            .group-by-function-control { flex: 1 1 auto; justify-content: space-between; }
+            .group-by-function-control select { max-width: 48%; }
+        }
+    </style>
+
 </head>
+
 <body>
+
     <header class="topbar">
         <a class="wordmark" href="./">
             <span class="brand-mark">M</span>
             <span>MODEL EDITOR</span>
         </a>
-        <div id="status" data-state="loading" role="status">Loading sample model…</div>
+        <div id="status" data-state="loading" role="status">
+            Loading sample model…
+        </div>
     </header>
+
     <main>
+
         <section class="intro">
             <div>
                 <p class="eyebrow">INTERACTIVE GRAPH WORKSPACE</p>
                 <h1>WMC <em>editor</em></h1>
-                <p class="lede">Edit nodes, relationships, allocations, and every field in your model.</p>
+                <p class="lede">
+                    Edit nodes, relationships, allocations, and every field in your model.
+                </p>
             </div>
+
             <div class="top-actions">
-                <input id="file-input" type="file" accept=".json,application/json" hidden>
-                <button id="open-file" class="button secondary" type="button">Open JSON</button>
-                <button id="run-simulation" class="button secondary" type="button" hidden disabled>Run WMC simulation</button>
-                <a id="view-results" class="button primary" target="_blank" rel="noopener" hidden>View simulation results</a>
-                <button id="download" class="button primary" type="button">Download JSON</button>
+                <button id="toggle-tutorial" class="button secondary"
+                    style="color: #176b5a;" type="button">
+                    Tutorial Mode: ON
+                </button>
+
+                <button id="toggle-layers" class="button secondary" type="button">
+                    JSAT Layered View: OFF
+                </button>
+
+                <label class="group-by-function-control" for="group-by-function">
+                    <span>Group by function</span>
+                    <select id="group-by-function" aria-label="Group nodes by macrocognitive node type">
+                        <option value="">Off</option>
+                    </select>
+                </label>
+
+                <input id="file-input" type="file"
+                    accept=".json,application/json" hidden>
+
+                <button id="open-file" class="button secondary" type="button">
+                    Open JSON
+                </button>
+
+                <button id="run-simulation" class="button secondary"
+                    type="button" hidden disabled>
+                    Run WMC simulation
+                </button>
+
+                <a id="view-results" class="button primary"
+                    target="_blank" rel="noopener" hidden>
+                    View simulation results
+                </a>
+
+                <button id="download" class="button primary" type="button">
+                    Download JSON
+                </button>
             </div>
         </section>
+
+
+        <!-- GRAPH TOOLBAR -->
 
         <section class="toolbar" aria-label="Graph actions">
             <div class="toolbar-group">
-                <button id="add-node" class="button secondary" type="button">Add function</button>
-                <button id="add-agent" class="button secondary" type="button">Add agent</button>
-                <button id="add-edge" class="button secondary" type="button">Connect selected nodes</button>
-                <button id="delete-selected" class="button danger" type="button">Delete selected</button>
+
+                <button id="add-node" class="button secondary" type="button">
+                    Add function
+                </button>
+
+                <button id="add-resource" class="button secondary" type="button">
+                    Add resource
+                </button>
+
+                <button id="add-agent" class="button secondary" type="button">
+                    Add agent
+                </button>
+
+                <button id="add-edge" class="button secondary" type="button">
+                    Connect selected nodes
+                </button>
+
+                <button id="delete-selected" class="button danger" type="button">
+                    Delete selected
+                </button>
+
             </div>
-            <p class="hint">Drag work functions into agent groups to change allocation. Select two nodes to connect them.</p>
+
+            <p class="hint">
+                Drag work functions into agent groups to change allocation.
+                Select two nodes to connect them.
+            </p>
         </section>
 
+
+        <!-- GRAPH ANALYSIS TOOLBAR -->
+
+        <section class="toolbar" aria-label="Graph Analysis"
+            style="margin-top: 8px; border-top: 0;">
+
+            <div class="toolbar-group">
+
+                <span class="eyebrow"
+                    style="margin-right: 8px; align-self: center;">
+                    ANALYZE
+                </span>
+
+                <button id="analyze-interdependence"
+                    class="button secondary" type="button">
+                    Interdependence
+                </button>
+
+                <button id="analyze-cycles"
+                    class="button secondary" type="button">
+                    Functional Cycles
+                </button>
+
+                <button id="analyze-betweenness"
+                    class="button secondary" type="button">
+                    High Betweenness
+                </button>
+
+                <button id="clear-analysis"
+                    class="text-button"
+                    style="margin-left: 12px;" type="button">
+                    Clear
+                </button>
+
+            </div>
+
+            <p class="hint">
+                Click to visually highlight system bottlenecks,
+                feedback loops, and cross-agent links.
+            </p>
+
+        </section>
+
+
+        <!-- MAIN WORKSPACE -->
+
         <section class="workspace">
+
+            <!-- GRAPH VISUALIZER -->
+
             <section class="graph-panel" aria-label="Model graph">
+
                 <div class="panel-heading">
                     <div>
                         <p class="eyebrow">GRAPH</p>
                         <h2>Model structure</h2>
                     </div>
-                    <p id="selection" class="selection">Select a node, edge, or agent in the graph.</p>
+
+                    <p id="selection" class="selection">
+                        Select a node, edge, or agent in the graph.
+                    </p>
                 </div>
-                <div id="graph" role="img" aria-label="Interactive graph of the model"></div>
+
+                <div id="graph-stage">
+                    <div id="graph" role="img"
+                        aria-label="Interactive graph of the model"></div>
+                    <div id="function-group-overlay" hidden aria-hidden="true">
+                        <span id="function-group-overlay-label"></span>
+                    </div>
+                    <div id="multi-agent-assignment-overlay" aria-hidden="true"></div>
+                </div>
+
                 <div class="legend">
                     <span><i class="legend-function"></i> Work function</span>
                     <span><i class="legend-resource"></i> Resource</span>
                     <span><i class="legend-agent"></i> Agent allocation target</span>
                 </div>
+
             </section>
 
+
+            <!-- JSON EDITOR -->
+
             <section class="json-panel" aria-label="Model JSON editor">
+
                 <div class="panel-heading">
                     <div>
                         <p class="eyebrow">SOURCE DATA</p>
                         <h2>Full JSON</h2>
                     </div>
-                    <button id="format-json" class="text-button" type="button">Format</button>
+
+                    <button id="format-json" class="text-button" type="button">
+                        Format
+                    </button>
                 </div>
-                <p class="json-help">Edit any model field here, including node and agent metadata, then apply your changes to the graph.</p>
-                <textarea id="json-editor" spellcheck="false" aria-label="Model JSON"></textarea>
+
+                <p class="json-help">
+                    Edit any model field here, including node and agent metadata,
+                    then apply your changes to the graph.
+                </p>
+
+                <textarea id="json-editor" spellcheck="false"
+                    aria-label="Model JSON"></textarea>
+
                 <div class="json-actions">
-                    <button id="apply-json" class="button primary" type="button">Apply JSON</button>
+                    <button id="apply-json" class="button primary" type="button">
+                        Apply JSON
+                    </button>
                 </div>
+
             </section>
+
         </section>
-        <footer>MODEL DATA STAYS IN YOUR BROWSER <span>·</span> DOWNLOAD TO SAVE YOUR CHANGES</footer>
+
+
+        <!-- ANALYTIC TOOLTIP -->
+
+        <div id="analytic-tooltip" class="analytic-tooltip" hidden></div>
+
+        <!-- COORDINATION TUTORIAL PANEL -->
+
+        <div id="tutorial-panel" class="tutorial-panel" hidden>
+
+            <!-- DEFAULT TUTORIAL -->
+
+            <div id="tutorial-default" hidden>
+
+                <p class="eyebrow" style="color: #176b5a;">
+                    TUTORIAL MODE
+                </p>
+
+                <h3>JSAT Modeling</h3>
+
+                <p>
+                    Welcome! JSAT focuses on human-agent teaming.
+                    Let's model coordination:
+
+                    <br><br>
+
+                    <strong>Step 1:</strong> Create two different Agents.
+
+                    <br>
+
+                    <strong>Step 2:</strong> Connect a function from each agent
+                    to the exact same Resource.
+
+                    <br><br>
+
+                    <em style="color: #8fa99a;">
+                        (Waiting for interdependence...)
+                    </em>
+                </p>
+
+            </div>
+
+
+            <!-- ACTIVE INTERDEPENDENCE TUTORIAL -->
+
+            <div id="tutorial-active">
+
+                <p class="eyebrow" style="color: #bd6b49;">
+                    INTERDEPENDENCE DETECTED
+                </p>
+
+                <h3>Coordination Required</h3>
+
+                <p id="tutorial-dynamic-text"></p>
+
+
+                <!-- PREDEFINED COORDINATION FUNCTIONS -->
+
+                <div class="draggable-function"
+                    draggable="true"
+                    data-type="Updating Others">
+                    Updating Others
+                </div>
+
+                <div class="draggable-function"
+                    draggable="true"
+                    data-type="Intention Sharing">
+                    Intention Sharing
+                </div>
+
+                <div class="draggable-function"
+                    draggable="true"
+                    data-type="Monitoring">
+                    Monitoring
+                </div>
+
+                <div class="draggable-function"
+                    draggable="true"
+                    data-type="Projecting Activity">
+                    Projecting Activity
+                </div>
+
+                <div class="draggable-function"
+                    draggable="true"
+                    data-type="Redirecting Activity">
+                    Redirecting Activity
+                </div>
+
+
+                <!-- NEW: CUSTOM COORDINATION FUNCTION OPTION -->
+
+                <div class="custom-function-option">
+
+                    <p id="custom-function-option-text">
+                        Here is an option for you to write your own function
+                        to help coordinate shared resource:
+                        "<span id="custom-function-resource-name">Resource X</span>".
+                    </p>
+
+                    <form id="custom-function-form" class="custom-function-form">
+                        <label for="custom-function-name">Your coordination function</label>
+                        <div class="custom-function-entry">
+                            <input
+                                id="custom-function-name"
+                                name="custom-function-name"
+                                type="text"
+                                placeholder="Type a function name..."
+                                autocomplete="off"
+                                required>
+                            <button id="add-custom-function" class="button secondary" type="submit">
+                                Add
+                            </button>
+                        </div>
+                    </form>
+
+                    <p class="custom-function-help">
+                        Press Enter or Add to create a tile, then drag that tile onto the graph.
+                    </p>
+                    <div id="custom-function-list" aria-live="polite"></div>
+
+                </div>
+
+
+                <!-- TUTORIAL NAVIGATION -->
+
+                <div style="
+                    display: flex;
+                    gap: 8px;
+                    margin-top: 16px;
+                    justify-content: flex-end;
+                ">
+
+                    <button id="tutorial-dismiss-btn"
+                        class="button secondary"
+                        type="button"
+                        style="min-height: 28px; padding: 0 10px;">
+                        Dismiss
+                    </button>
+
+                    <button id="tutorial-next-btn"
+                        class="button primary"
+                        type="button"
+                        style="min-height: 28px; padding: 0 10px;">
+                        Next
+                    </button>
+
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <footer>
+            MODEL DATA STAYS IN YOUR BROWSER
+            <span>·</span>
+            DOWNLOAD TO SAVE YOUR CHANGES
+        </footer>
+
     </main>
-    <dialog id="value-dialog" aria-labelledby="value-dialog-title">
-        <form id="value-form">
-            <p class="eyebrow">MODEL VALUE</p>
-            <h2 id="value-dialog-title"></h2>
-            <label id="value-label" for="value-input"></label>
-            <input id="value-input" type="number" required>
-            <p id="value-help" class="dialog-help"></p>
-            <div class="dialog-actions">
-                <button class="button secondary" type="button" data-close-dialog>Cancel</button>
-                <button class="button primary" type="submit">Save value</button>
+
+
+    <!-- NODE CONTEXT MENU (CUSTOM RIGHT-CLICK POPUP) -->
+    <div id="node-context-menu" class="node-context-menu" role="dialog" aria-modal="false" aria-labelledby="node-context-title" hidden>
+        <div id="node-context-title" class="node-context-header">Edit Node Properties</div>
+        <form id="node-context-form">
+            <label for="node-name-input">Name</label>
+            <input id="node-name-input" type="text" required autocomplete="off">
+
+            <label for="model-element-type-input">Model element type</label>
+            <select id="model-element-type-input" required>
+                <option value="synchrony">1. Synchrony Layer (Coordination)</option>
+                <option value="coordination-grounding">2. Coordination Grounding</option>
+                <option value="distributed-work">3. Distributed Work</option>
+                <option value="taskwork-resources">4. Taskwork Resources</option>
+            </select>
+            <p class="field-help">Choose one of the four JSAT view layers. The underlying model role is updated to match.</p>
+
+            <label for="node-type-input">Node type (macrocognitive function)</label>
+            <input id="node-type-input" type="text" list="node-types-list" placeholder="e.g., sensemaking or diagnosis" autocomplete="off">
+            <datalist id="node-types-list"></datalist>
+            <p class="field-help">Choose an existing category or type a new one. This is stored separately from the model element type.</p>
+
+            <details id="agent-roles-section" class="agent-roles-section" hidden>
+                <summary>
+                    <span>Agent capability &amp; assignment</span>
+                    <span class="agent-roles-summary-hint">Manage agents</span>
+                </summary>
+                <div class="agent-roles-content">
+                    <p class="agent-roles-help">Mark who could perform this function and who is currently assigned. Multiple assigned agents represent shared performance.</p>
+                    <div class="agent-role-header" aria-hidden="true">
+                        <span>Agent</span>
+                        <span>Capable</span>
+                        <span>Assigned</span>
+                    </div>
+                    <div id="agent-roles-list" class="agent-role-list"></div>
+                    <p id="agent-roles-empty" class="agent-roles-empty" hidden></p>
+                </div>
+            </details>
+
+            <label for="node-duration-input">Duration</label>
+            <input id="node-duration-input" type="number" min="0" step="any">
+
+            <div class="node-context-actions">
+                <button id="node-context-cancel" class="button secondary" type="button" style="min-height: 32px; font-size: 11px; padding: 0 12px;">Cancel</button>
+                <button class="button primary" type="submit" style="min-height: 32px; font-size: 11px; padding: 0 14px;">Save changes</button>
             </div>
         </form>
+    </div>
+
+    <!-- VALUE DIALOG -->
+
+    <dialog id="value-dialog" aria-labelledby="value-dialog-title">
+
+        <form id="value-form">
+
+            <p class="eyebrow">MODEL VALUE</p>
+
+            <h2 id="value-dialog-title"></h2>
+
+            <label id="value-label" for="value-input"></label>
+
+            <input id="value-input" type="number" required>
+
+            <p id="value-help" class="dialog-help"></p>
+
+            <div class="dialog-actions">
+
+                <button class="button secondary"
+                    type="button"
+                    data-close-dialog>
+                    Cancel
+                </button>
+
+                <button class="button primary" type="submit">
+                    Save value
+                </button>
+
+            </div>
+
+        </form>
+
     </dialog>
-    <script src="app.js"></script>
+
+
+    <!-- APPLICATION JAVASCRIPT -->
+
+    <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+    <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
+    <script src="app.js?v=20261204-agent-capability-multi-assignment-v1"></script>
+
 </body>
 </html>
