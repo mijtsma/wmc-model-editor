@@ -179,6 +179,7 @@
             margin-top: 10px;
         }
         .group-by-function-control {
+            position: relative;
             display: inline-flex;
             align-items: center;
             gap: 9px;
@@ -191,21 +192,111 @@
             font-weight: 700;
             white-space: nowrap;
         }
-        .group-by-function-control select {
-            max-width: 180px;
-            min-width: 78px;
+        .group-by-function-title { flex: 0 0 auto; }
+        .function-group-picker { position: relative; min-width: 92px; }
+        .function-group-picker > summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            min-width: 92px;
+            max-width: 160px;
             min-height: 30px;
-            padding: 0 20px 0 5px;
-            border: 0;
-            background: transparent;
+            padding: 0 7px;
+            border: 1px solid #d5ded8;
+            border-radius: 5px;
+            background: #f7f9f6;
             color: #176b5a;
-            font: inherit;
-            font-weight: 700;
+            cursor: pointer;
+            list-style: none;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .function-group-picker > summary::-webkit-details-marker { display: none; }
+        .function-group-picker > summary::after { content: "▾"; color: #72807a; }
+        .function-group-picker[open] > summary { border-color: #8fa99a; }
+        .function-group-picker > summary:focus-visible { outline: 2px solid #9cc9b7; outline-offset: 2px; }
+        .function-group-options {
+            display: none;
+            position: absolute;
+            z-index: 200;
+            top: calc(100% + 7px);
+            right: 0;
+            width: 254px;
+            max-height: 300px;
+            overflow: auto;
+            padding: 8px;
+            border: 1px solid #c7d3cb;
+            border-radius: 8px;
+            background: #fbfcf9;
+            box-shadow: 0 12px 30px rgba(22, 35, 30, .2);
+            white-space: normal;
+        }
+        .function-group-picker[open] .function-group-options { display: block; }
+        .function-group-off {
+            width: 100%;
+            min-height: 29px;
+            padding: 5px 8px;
+            border: 1px solid #d5ded8;
+            border-radius: 5px;
+            background: #f1f5f1;
+            color: #53625c;
+            font-size: 10px;
+            font-weight: 750;
+            text-align: left;
             cursor: pointer;
         }
-        .group-by-function-control select:focus-visible {
-            outline: 2px solid #9cc9b7;
-            outline-offset: 1px;
+        .function-group-type-options { display: grid; gap: 2px; margin-top: 6px; }
+        .function-group-option {
+            display: grid;
+            grid-template-columns: 15px 12px minmax(0, 1fr);
+            align-items: center;
+            gap: 8px;
+            min-height: 29px;
+            margin: 0;
+            padding: 4px 6px;
+            border-radius: 5px;
+            color: #35483f;
+            font-size: 10px;
+            cursor: pointer;
+        }
+        .function-group-option:hover { background: #f0f4f0; }
+        .function-group-option input { width: 13px; height: 13px; margin: 0; accent-color: #176b5a; }
+        .function-group-swatch { width: 10px; height: 10px; border-radius: 3px; }
+        .function-group-option-name { overflow: hidden; text-overflow: ellipsis; }
+        .function-group-empty { margin: 9px 4px 3px; color: #72807a; font-size: 10px; line-height: 1.45; }
+        #node-macro-types-field[hidden] { display: none !important; }
+        .node-type-entry { display: flex; align-items: stretch; gap: 6px; }
+        .node-type-entry input { min-width: 0; flex: 1 1 auto; }
+        .node-type-entry button { min-width: 54px; min-height: 38px; padding: 0 10px; }
+        .node-type-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 2px; }
+        .node-type-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            max-width: 100%;
+            padding: 4px 6px 4px 9px;
+            border: 1px solid var(--node-type-color, #8fa99a);
+            border-radius: 999px;
+            background: #fff;
+            color: #35483f;
+            font-size: 10px;
+            line-height: 1.2;
+        }
+        .node-type-chip-remove {
+            display: inline-grid;
+            place-items: center;
+            width: 16px;
+            height: 16px;
+            padding: 0;
+            border: 0;
+            border-radius: 50%;
+            background: var(--node-type-color, #8fa99a);
+            color: white;
+            font-size: 12px;
+            line-height: 1;
+            cursor: pointer;
         }
         /* The stage is outside Cytoscape's owned container. Cytoscape clears
            its own #graph children on initialization, so the grouping box must
@@ -223,31 +314,44 @@
         #function-group-overlay {
             position: absolute;
             z-index: 20;
-            border: 2px dashed #176b5a;
+            inset: 0;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        #function-group-overlay[hidden] { display: none !important; }
+        .function-group-box {
+            position: absolute;
+            z-index: 1;
+            border: 2px dashed;
             border-radius: 13px;
-            background: rgba(237, 243, 236, .16);
-            box-shadow: inset 0 0 0 1px rgba(23, 107, 90, .10);
+            box-shadow: inset 0 0 0 1px rgba(32, 44, 42, .06);
             pointer-events: none;
             transition: left .045s linear, top .045s linear, width .045s linear, height .045s linear;
         }
-        #function-group-overlay[hidden] { display: none !important; }
-        #function-group-overlay-label {
+        .function-group-label {
             position: absolute;
-            top: -14px;
-            left: 14px;
-            max-width: calc(100% - 28px);
+            left: 12px;
+            max-width: min(240px, calc(100% - 24px));
             overflow: hidden;
             padding: 4px 9px;
-            border: 1px solid #176b5a;
+            border: 1px solid;
             border-radius: 5px;
             background: #fbfcf9;
-            color: #176b5a;
             font-size: 10px;
-            font-weight: 800;
-            letter-spacing: .07em;
+            font-weight: 850;
+            letter-spacing: .055em;
             text-overflow: ellipsis;
             text-transform: uppercase;
             white-space: nowrap;
+            box-shadow: 0 2px 7px rgba(32, 44, 42, .12);
+        }
+        .function-node-type-highlight {
+            position: absolute;
+            z-index: 3;
+            border: 4px solid transparent;
+            box-sizing: border-box;
+            pointer-events: none;
+            filter: drop-shadow(0 1px 2px rgba(32, 44, 42, .25));
         }
         #multi-agent-assignment-overlay {
             position: absolute;
@@ -276,7 +380,7 @@
         }
         @media (max-width: 600px) {
             .group-by-function-control { flex: 1 1 auto; justify-content: space-between; }
-            .group-by-function-control select { max-width: 48%; }
+            .function-group-options { right: 0; width: min(254px, calc(100vw - 40px)); }
         }
     </style>
 
@@ -315,12 +419,16 @@
                     JSAT Layered View: OFF
                 </button>
 
-                <label class="group-by-function-control" for="group-by-function">
-                    <span>Group by function</span>
-                    <select id="group-by-function" aria-label="Group nodes by macrocognitive node type">
-                        <option value="">Off</option>
-                    </select>
-                </label>
+                <div class="group-by-function-control" aria-label="Group nodes by macrocognitive function type">
+                    <span class="group-by-function-title">Group by function</span>
+                    <details id="group-by-function" class="function-group-picker">
+                        <summary id="group-by-function-summary">Off</summary>
+                        <div id="group-by-function-options" class="function-group-options">
+                            <button id="group-by-function-off" class="function-group-off" type="button">Off · Clear selection</button>
+                            <div id="group-by-function-type-options" class="function-group-type-options"></div>
+                        </div>
+                    </details>
+                </div>
 
                 <input id="file-input" type="file"
                     accept=".json,application/json" hidden>
@@ -445,9 +553,7 @@
                 <div id="graph-stage">
                     <div id="graph" role="img"
                         aria-label="Interactive graph of the model"></div>
-                    <div id="function-group-overlay" hidden aria-hidden="true">
-                        <span id="function-group-overlay-label"></span>
-                    </div>
+                    <div id="function-group-overlay" hidden aria-hidden="true"></div>
                     <div id="multi-agent-assignment-overlay" aria-hidden="true"></div>
                 </div>
 
@@ -670,10 +776,16 @@
             </select>
             <p class="field-help">Choose one of the four JSAT view layers. The underlying model role is updated to match.</p>
 
-            <label for="node-type-input">Node type (macrocognitive function)</label>
-            <input id="node-type-input" type="text" list="node-types-list" placeholder="e.g., sensemaking or diagnosis" autocomplete="off">
-            <datalist id="node-types-list"></datalist>
-            <p class="field-help">Choose an existing category or type a new one. This is stored separately from the model element type.</p>
+            <div id="node-macro-types-field">
+                <label for="node-type-input">Macrocognitive function types</label>
+                <div class="node-type-entry">
+                    <input id="node-type-input" type="text" list="node-types-list" placeholder="e.g., sensemaking or diagnosis" autocomplete="off">
+                    <button id="node-type-add" class="button secondary" type="button">Add</button>
+                </div>
+                <datalist id="node-types-list"></datalist>
+                <div id="node-type-chips" class="node-type-chips" aria-live="polite"></div>
+                <p class="field-help">Add one or more types. Press Enter or Add after each type; remove a type with ×.</p>
+            </div>
 
             <details id="agent-roles-section" class="agent-roles-section" hidden>
                 <summary>
@@ -741,7 +853,7 @@
 
     <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
-    <script src="app.js?v=20261204-agent-capability-multi-assignment-v1"></script>
+    <script src="app.js?v=20261208-multi-macrocognitive-types-v1"></script>
 
 </body>
 </html>

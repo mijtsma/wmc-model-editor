@@ -38,6 +38,9 @@ const elements = {
     nodeNameInput: document.querySelector("#node-name-input"),
     modelElementTypeInput: document.querySelector("#model-element-type-input"),
     nodeTypeInput: document.querySelector("#node-type-input"),
+    nodeTypeAdd: document.querySelector("#node-type-add"),
+    nodeTypeChips: document.querySelector("#node-type-chips"),
+    nodeMacroTypesField: document.querySelector("#node-macro-types-field"),
     nodeDurationInput: document.querySelector("#node-duration-input"),
     nodeContextCancel: document.querySelector("#node-context-cancel"),
     nodeTypesList: document.querySelector("#node-types-list"),
@@ -45,8 +48,11 @@ const elements = {
     agentRolesList: document.querySelector("#agent-roles-list"),
     agentRolesEmpty: document.querySelector("#agent-roles-empty"),
     groupByFunction: document.querySelector("#group-by-function"),
+    groupByFunctionSummary: document.querySelector("#group-by-function-summary"),
+    groupByFunctionOptions: document.querySelector("#group-by-function-options"),
+    groupByFunctionTypeOptions: document.querySelector("#group-by-function-type-options"),
+    clearFunctionGrouping: document.querySelector("#group-by-function-off"),
     functionGroupOverlay: document.querySelector("#function-group-overlay"),
-    functionGroupOverlayLabel: document.querySelector("#function-group-overlay-label"),
     multiAgentAssignmentOverlay: document.querySelector("#multi-agent-assignment-overlay")
 };
 
@@ -60,6 +66,8 @@ let simulationEnabled = false;
 let resultsUrlTemplate = null;
 let nodeSelectionOrder = [];
 let currentNodeForMenu = null;
+let selectedNodeTypesInMenu = new Set();
+let selectedFunctionTypes = new Set();
 
 // Keep the two layouts independent so switching views does not overwrite either one.
 let nodePositions = new Map(); // Standard/free-form view positions
@@ -190,12 +198,29 @@ function validateModel(value) {
     }
     for (const [nodeId, node] of Object.entries(graph.Nodes)) {
         const capableAgents = node?.UserData?.CapableAgents;
-        if (capableAgents == null) continue;
-        if (!Array.isArray(capableAgents)) throw new Error(`Node "${nodeId}" UserData.CapableAgents must be an array of agent names.`);
-        for (const agentName of capableAgents) {
-            if (typeof agentName !== "string" || !Object.hasOwn(graph.Agents, agentName)) {
-                throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentName)}".`);
+        if (capableAgents != null) {
+            if (!Array.isArray(capableAgents)) throw new Error(`Node "${nodeId}" UserData.CapableAgents must be an array of agent names.`);
+            for (const agentName of capableAgents) {
+                if (typeof agentName !== "string" || !Object.hasOwn(graph.Agents, agentName)) {
+                    throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentName)}".`);
+                }
             }
+        }
+
+        // NodeTypes is the multi-valued macrocognitive classification. The old
+        // scalar NodeType field remains accepted so previously saved models load.
+        const nodeTypes = node?.UserData?.NodeTypes;
+        if (nodeTypes != null) {
+            if (!Array.isArray(nodeTypes)) throw new Error(`Node "${nodeId}" UserData.NodeTypes must be an array of strings.`);
+            for (const nodeType of nodeTypes) {
+                if (typeof nodeType !== "string" || !nodeType.trim()) {
+                    throw new Error(`Node "${nodeId}" UserData.NodeTypes entries must be non-empty strings.`);
+                }
+            }
+        }
+        const legacyNodeType = node?.UserData?.NodeType;
+        if (legacyNodeType != null && typeof legacyNodeType !== "string") {
+            throw new Error(`Node "${nodeId}" legacy UserData.NodeType must be a string.`);
         }
     }
     return value;
@@ -355,13 +380,181 @@ function inferJSATLayerKey(nodeId, node, coordinationResources = getCoordination
     return isWorkFunction(node) ? "distributed-work" : "taskwork-resources";
 }
 
-function getMacrocognitiveNodeTypes() {
-    const values = new Set();
-    Object.values(model?.GraphData?.Nodes || {}).forEach((node) => {
-        const value = node?.UserData?.NodeType;
-        if (typeof value === "string" && value.trim()) values.add(value.trim());
+function getNodeMacrocognitiveTypes(node) {
+    const userData = node?.UserData || {};
+    const source = Array.isArray(userData.NodeTypes)
+        ? userData.NodeTypes
+        : (typeof userData.NodeType === "string" ? [userData.NodeType] : []);
+    const seen = new Set();
+    const types = [];
+    source.forEach((raw) => {
+        if (typeof raw !== "string") return;
+        const value = raw.trim().replace(/\s+/g, " ");
+        const key = value.toLocaleLowerCase();
+        if (!value || seen.has(key)) return;
+        seen.add(key);
+        types.push(value);
     });
-    return [...values];
+    return types;
+}
+
+function getMacrocognitiveNodeTypes() {
+    const values = new Map();
+    Object.values(model?.GraphData?.Nodes || {}).forEach((node) => {
+        if (!isWorkFunction(node)) return;
+        getNodeMacrocognitiveTypes(node).forEach((value) => {
+            const key = value.toLocaleLowerCase();
+            if (!values.has(key)) values.set(key, value);
+        });
+    });
+    return [...values.values()];
+}
+
+const FUNCTION_TYPE_COLOR_PALETTE = [
+    "#287f8c", "#8064a2", "#b18a37", "#28784e", "#c06f36", "#4e78a8",
+    "#a45d87", "#4e8b88", "#8b724c", "#687b39", "#a35f4a", "#5967a8",
+    "#3980a2", "#9a6b35", "#6d8d72", "#a45665"
+];
+const NAMED_FUNCTION_TYPE_COLORS = new Map([
+    ["diagnosis", "#c94f4f"],
+    ["sensemaking", "#287f8c"],
+    ["monitoring", "#8064a2"],
+    ["planning", "#b18a37"],
+    ["communication", "#28784e"],
+    ["coordination", "#c06f36"]
+]);
+
+function getFunctionTypeColor(type) {
+    const key = String(type || "").trim().toLocaleLowerCase();
+    if (NAMED_FUNCTION_TYPE_COLORS.has(key)) return NAMED_FUNCTION_TYPE_COLORS.get(key);
+    // Stable FNV-1a hash: a user-defined type keeps its color between edits,
+    // reloads, and different selections in the grouping picker.
+    let hash = 2166136261;
+    for (let index = 0; index < key.length; index += 1) {
+        hash ^= key.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+    }
+    return FUNCTION_TYPE_COLOR_PALETTE[(hash >>> 0) % FUNCTION_TYPE_COLOR_PALETTE.length];
+}
+
+function hexToRgba(hex, alpha = 0.07) {
+    const value = String(hex).replace("#", "");
+    const normalized = value.length === 3 ? value.split("").map((c) => c + c).join("") : value;
+    const number = Number.parseInt(normalized, 16);
+    if (!Number.isFinite(number)) return `rgba(23, 107, 90, ${alpha})`;
+    const red = (number >> 16) & 255;
+    const green = (number >> 8) & 255;
+    const blue = number & 255;
+    return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function renderNodeTypeChips() {
+    const container = elements.nodeTypeChips;
+    if (!container) return;
+    container.replaceChildren();
+
+    [...selectedNodeTypesInMenu].forEach((type) => {
+        const chip = document.createElement("span");
+        chip.className = "node-type-chip";
+        chip.style.setProperty("--node-type-color", getFunctionTypeColor(type));
+
+        const text = document.createElement("span");
+        text.textContent = type;
+        chip.appendChild(text);
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "node-type-chip-remove";
+        remove.textContent = "×";
+        remove.title = `Remove ${type}`;
+        remove.setAttribute("aria-label", `Remove macrocognitive type ${type}`);
+        remove.dataset.removeNodeType = type;
+        chip.appendChild(remove);
+        container.appendChild(chip);
+    });
+}
+
+function addNodeTypeFromInput() {
+    const input = elements.nodeTypeInput;
+    if (!input) return;
+    const rawValue = input.value.trim().replace(/\s+/g, " ");
+    if (!rawValue) return;
+
+    const existing = getMacrocognitiveNodeTypes().find((value) =>
+        value.toLocaleLowerCase() === rawValue.toLocaleLowerCase()
+    );
+    const canonical = existing || rawValue;
+    const alreadySelected = [...selectedNodeTypesInMenu].some((value) =>
+        value.toLocaleLowerCase() === canonical.toLocaleLowerCase()
+    );
+    if (!alreadySelected) selectedNodeTypesInMenu.add(canonical);
+    input.value = "";
+    renderNodeTypeChips();
+    input.focus();
+}
+
+function updateMacrocognitiveFieldVisibility() {
+    const selectedLayerKey = elements.modelElementTypeInput?.value || "";
+    const isFunction = isFunctionLayerKey(selectedLayerKey);
+    if (elements.nodeMacroTypesField) elements.nodeMacroTypesField.hidden = !isFunction;
+    if (!isFunction) selectedNodeTypesInMenu.clear();
+    renderNodeTypeChips();
+}
+
+function updateFunctionGroupPickerSummary() {
+    const summary = elements.groupByFunctionSummary;
+    if (!summary) return;
+    const selected = [...selectedFunctionTypes];
+    if (selected.length === 0) summary.textContent = "Off";
+    else if (selected.length === 1) summary.textContent = selected[0];
+    else summary.textContent = `${selected.length} types selected`;
+    summary.title = selected.length ? selected.join(", ") : "Function grouping is off";
+}
+
+function refreshFunctionGroupOptions() {
+    const container = elements.groupByFunctionTypeOptions;
+    if (!container) return;
+
+    const values = getMacrocognitiveNodeTypes().sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" })
+    );
+    const selectedKeys = new Set([...selectedFunctionTypes].map((value) => value.toLocaleLowerCase()));
+    selectedFunctionTypes = new Set(values.filter((value) => selectedKeys.has(value.toLocaleLowerCase())));
+
+    container.replaceChildren();
+    if (values.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "function-group-empty";
+        empty.textContent = "Add macrocognitive types to function nodes to group them here.";
+        container.appendChild(empty);
+    } else {
+        values.forEach((value) => {
+            const row = document.createElement("label");
+            row.className = "function-group-option";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = value;
+            checkbox.dataset.functionType = value;
+            checkbox.checked = [...selectedFunctionTypes].some((selected) =>
+                selected.toLocaleLowerCase() === value.toLocaleLowerCase()
+            );
+
+            const swatch = document.createElement("span");
+            swatch.className = "function-group-swatch";
+            swatch.style.backgroundColor = getFunctionTypeColor(value);
+
+            const name = document.createElement("span");
+            name.className = "function-group-option-name";
+            name.textContent = value;
+
+            row.append(checkbox, swatch, name);
+            container.appendChild(row);
+        });
+    }
+
+    updateFunctionGroupPickerSummary();
+    scheduleFunctionGroupOverlayUpdate();
 }
 
 function getAssignedAgentNames(nodeId) {
@@ -450,32 +643,6 @@ function readAgentRolesFromMenu() {
     return { capableAgents: [...capableAgents], assignedAgents: [...assignedAgents] };
 }
 
-function refreshFunctionGroupOptions(preferredValue = elements.groupByFunction?.value || "") {
-    const select = elements.groupByFunction;
-    if (!select) return "";
-
-    const values = getMacrocognitiveNodeTypes().sort((a, b) =>
-        a.localeCompare(b, undefined, { sensitivity: "base" })
-    );
-    const validPreferred = values.includes(preferredValue) ? preferredValue : "";
-
-    select.replaceChildren();
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = "Off";
-    select.appendChild(placeholder);
-
-    values.forEach((value) => {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = value;
-        select.appendChild(option);
-    });
-
-    select.value = validPreferred;
-    return validPreferred;
-}
-
 function positionNodeContextMenu(node) {
     const menu = elements.nodeContextMenu;
     const graphRect = elements.canvas.getBoundingClientRect();
@@ -546,10 +713,13 @@ function openNodeContextMenu(event) {
     elements.nodeNameInput.value = modelNode.UserData?.FullName ?? modelId;
     populateModelElementTypeOptions();
     elements.modelElementTypeInput.value = inferJSATLayerKey(modelId, modelNode);
-    elements.nodeTypeInput.value = modelNode.UserData?.NodeType ?? "";
+    selectedNodeTypesInMenu = new Set(getNodeMacrocognitiveTypes(modelNode));
+    elements.nodeTypeInput.value = "";
     elements.nodeDurationInput.value = modelNode.UserData?.Duration ?? 0;
 
     populateDatalist(elements.nodeTypesList, getMacrocognitiveNodeTypes());
+    updateMacrocognitiveFieldVisibility();
+    renderNodeTypeChips();
     populateAgentRoleControls(modelId, modelNode);
 
     positionNodeContextMenu(node);
@@ -567,63 +737,123 @@ function scheduleFunctionGroupOverlayUpdate() {
 
 function updateFunctionGroupOverlay() {
     const overlay = elements.functionGroupOverlay;
-    const label = elements.functionGroupOverlayLabel;
-    const selectedType = elements.groupByFunction?.value || "";
-
-    if (!overlay || !label || !cy || !selectedType || !elements.graphStage) {
-        if (overlay) overlay.hidden = true;
+    if (!overlay || !cy || !elements.graphStage || !elements.canvas || selectedFunctionTypes.size === 0) {
+        if (overlay) {
+            overlay.replaceChildren();
+            overlay.hidden = true;
+        }
         return;
     }
 
-    const matchingNodes = cy.nodes("[modelId]").filter((node) =>
-        String(node.data("nodeType") || "").trim() === selectedType
+    overlay.replaceChildren();
+    overlay.hidden = false;
+
+    const selectedTypes = [...selectedFunctionTypes].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" })
     );
-
-    if (matchingNodes.length === 0) {
-        overlay.hidden = true;
-        return;
-    }
-
-    const boxes = matchingNodes.map((node) => node.renderedBoundingBox());
-    const minX = Math.min(...boxes.map((box) => box.x1));
-    const minY = Math.min(...boxes.map((box) => box.y1));
-    const maxX = Math.max(...boxes.map((box) => box.x2));
-    const maxY = Math.max(...boxes.map((box) => box.y2));
-
-    // Cytoscape clears/rebuilds every child inside #graph during initialization.
-    // The overlay now lives in the persistent #graph-stage sibling layer. Convert
-    // Cytoscape's rendered coordinates into that wrapper's local coordinates.
     const stageRect = elements.graphStage.getBoundingClientRect();
     const graphRect = elements.canvas.getBoundingClientRect();
     const graphOriginX = graphRect.left + elements.canvas.clientLeft - stageRect.left;
     const graphOriginY = graphRect.top + elements.canvas.clientTop - stageRect.top;
     const graphWidth = elements.canvas.clientWidth;
     const graphHeight = elements.canvas.clientHeight;
+    const graphNodes = cy.nodes("[modelId]");
+    const membershipByNode = new Map();
 
-    const paddingX = 30;
-    const paddingY = 38;
-    const rawLeft = minX - paddingX;
-    const rawTop = minY - paddingY;
-    const rawRight = maxX + paddingX;
-    const rawBottom = maxY + paddingY;
+    // Draw one separately colored enclosure for every selected macrocognitive type.
+    selectedTypes.forEach((type, groupIndex) => {
+        const matchingNodes = graphNodes.filter((node) => {
+            if (node.data("kind") !== "work-function") return false;
+            const types = Array.isArray(node.data("nodeTypes")) ? node.data("nodeTypes") : [];
+            const matches = types.some((candidate) =>
+                String(candidate).toLocaleLowerCase() === type.toLocaleLowerCase()
+            );
+            if (matches) {
+                // If this node belongs to any selected grouping, keep every
+                // one of its types in the highlight so a multi-type node still
+                // displays all of its colored segments even when only one box is active.
+                const previous = membershipByNode.get(node.id()) || new Set();
+                types.forEach((candidateType) => previous.add(candidateType));
+                membershipByNode.set(node.id(), previous);
+            }
+            return matches;
+        });
+        if (matchingNodes.length === 0) return;
 
-    // Hide the group when all members are outside the visible graph viewport.
-    if (rawRight < 0 || rawBottom < 0 || rawLeft > graphWidth || rawTop > graphHeight) {
-        overlay.hidden = true;
-        return;
-    }
+        const boxes = matchingNodes.map((node) => node.renderedBoundingBox());
+        const minX = Math.min(...boxes.map((box) => box.x1));
+        const minY = Math.min(...boxes.map((box) => box.y1));
+        const maxX = Math.max(...boxes.map((box) => box.x2));
+        const maxY = Math.max(...boxes.map((box) => box.y2));
 
-    const left = Math.max(4, rawLeft);
-    const top = Math.max(4, rawTop);
-    const right = Math.min(graphWidth - 4, rawRight);
-    const bottom = Math.min(graphHeight - 4, rawBottom);
+        const paddingX = 30;
+        const paddingY = 42;
+        const rawLeft = minX - paddingX;
+        const rawTop = minY - paddingY;
+        const rawRight = maxX + paddingX;
+        const rawBottom = maxY + paddingY;
+        if (rawRight < 0 || rawBottom < 0 || rawLeft > graphWidth || rawTop > graphHeight) return;
 
-    overlay.style.left = `${graphOriginX + left}px`;
-    overlay.style.top = `${graphOriginY + top}px`;
-    overlay.style.width = `${Math.max(24, right - left)}px`;
-    overlay.style.height = `${Math.max(24, bottom - top)}px`;
-    label.textContent = selectedType;
-    overlay.hidden = false;
+        const left = Math.max(4, rawLeft);
+        const top = Math.max(4, rawTop);
+        const right = Math.min(graphWidth - 4, rawRight);
+        const bottom = Math.min(graphHeight - 4, rawBottom);
+        const color = getFunctionTypeColor(type);
+
+        const box = document.createElement("div");
+        box.className = "function-group-box";
+        box.style.left = `${graphOriginX + left}px`;
+        box.style.top = `${graphOriginY + top}px`;
+        box.style.width = `${Math.max(24, right - left)}px`;
+        box.style.height = `${Math.max(24, bottom - top)}px`;
+        box.style.borderColor = color;
+        box.style.backgroundColor = hexToRgba(color, 0.045);
+        box.style.setProperty("--function-group-color", color);
+        box.style.setProperty("--function-group-label-offset", `${groupIndex * 15}px`);
+
+        const label = document.createElement("span");
+        label.className = "function-group-label";
+        label.textContent = type;
+        label.style.borderColor = color;
+        label.style.color = color;
+        label.style.top = `${8 + (groupIndex * 16)}px`;
+        box.appendChild(label);
+        overlay.appendChild(box);
+    });
+
+    // Draw a segmented colored ring around every visible function node. A node
+    // with multiple selected types gets one equal arc per matching type.
+    graphNodes.forEach((node) => {
+        if (node.data("kind") !== "work-function") return;
+        const matchingTypes = [...(membershipByNode.get(node.id()) || new Set())];
+        if (matchingTypes.length === 0) return;
+
+        const bounds = node.renderedBoundingBox();
+        if (bounds.x2 < 0 || bounds.y2 < 0 || bounds.x1 > graphWidth || bounds.y1 > graphHeight) return;
+
+        const colors = matchingTypes.map((type) => getFunctionTypeColor(type));
+        const arcSize = 360 / colors.length;
+        const separator = Math.min(2, arcSize / 8);
+        const stops = [];
+        colors.forEach((color, index) => {
+            const start = index * arcSize;
+            const end = (index + 1) * arcSize;
+            stops.push(`${color} ${start}deg ${Math.max(start, end - separator)}deg`);
+            if (index < colors.length - 1) stops.push(`#fbfcf9 ${Math.max(start, end - separator)}deg ${end}deg`);
+        });
+
+        const highlight = document.createElement("div");
+        highlight.className = "function-node-type-highlight";
+        highlight.style.left = `${graphOriginX + Math.max(0, bounds.x1 - 3)}px`;
+        highlight.style.top = `${graphOriginY + Math.max(0, bounds.y1 - 3)}px`;
+        highlight.style.width = `${Math.max(8, Math.min(graphWidth, bounds.x2 + 3) - Math.max(0, bounds.x1 - 3))}px`;
+        highlight.style.height = `${Math.max(8, Math.min(graphHeight, bounds.y2 + 3) - Math.max(0, bounds.y1 - 3))}px`;
+        highlight.style.borderRadius = node.data("kind") === "resource" ? "50%" : "9px";
+        highlight.style.background = `linear-gradient(transparent, transparent) padding-box, conic-gradient(${stops.join(",")}) border-box`;
+        highlight.title = matchingTypes.join(" · ");
+        highlight.setAttribute("aria-label", `Macrocognitive function types: ${matchingTypes.join(", ")}`);
+        overlay.appendChild(highlight);
+    });
 }
 
 let multiAgentAssignmentOverlayFrame = null;
@@ -776,7 +1006,7 @@ function renderGraph() {
         }
 
         nodes.push({
-            data: { id: nodeIds.get(nodeId), modelId: nodeId, label: node.UserData?.FullName || nodeId, type, nodeType: String(node.UserData?.NodeType || "").trim(), assignedAgents: assignedAgentsByNode.get(nodeId) || [], kind: isWorkFunction(node) ? "work-function" : "resource", ...(parentAgent ? { parent: agentIds.get(parentAgent) } : {}) },
+            data: { id: nodeIds.get(nodeId), modelId: nodeId, label: node.UserData?.FullName || nodeId, type, nodeTypes: isWorkFunction(node) ? getNodeMacrocognitiveTypes(node) : [], assignedAgents: assignedAgentsByNode.get(nodeId) || [], kind: isWorkFunction(node) ? "work-function" : "resource", ...(parentAgent ? { parent: agentIds.get(parentAgent) } : {}) },
             position, classes
         });
     }
@@ -1389,7 +1619,7 @@ function setModel(value, fileName = activeFileName) {
     }
     model = validateModel(value);
     activeFileName = fileName;
-    refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+    refreshFunctionGroupOptions();
     renderGraph(); syncEditor();
     elements.runSimulation.disabled = !simulationEnabled;
     setStatus(`Loaded ${activeFileName}`);
@@ -1496,7 +1726,7 @@ function deleteSelected() {
     }
     for (const agent of Object.values(model.GraphData.Agents)) agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
     model.GraphData.Edges = model.GraphData.Edges.filter((edge, index) => !edgeIndexes.has(index) && !nodeIds.has(edge.Source) && !nodeIds.has(edge.Target));
-    refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+    refreshFunctionGroupOptions();
     renderGraph(); syncEditor(); setStatus("Selected graph elements deleted");
 }
 
@@ -1564,20 +1794,56 @@ elements.analyzeCycles.addEventListener("click", analyzeCycles);
 elements.analyzeBetweenness.addEventListener("click", analyzeBetweenness);
 elements.clearAnalysis.addEventListener("click", clearAnalysis);
 
-if (elements.groupByFunction) {
-    elements.groupByFunction.addEventListener("change", () => {
-        renderGraph();
-        const selectedType = elements.groupByFunction.value;
-        if (!selectedType) {
+if (elements.groupByFunctionTypeOptions) {
+    elements.groupByFunctionTypeOptions.addEventListener("change", (event) => {
+        const checkbox = event.target.closest('input[data-function-type]');
+        if (!checkbox) return;
+        const type = checkbox.dataset.functionType;
+        if (checkbox.checked) selectedFunctionTypes.add(type);
+        else [...selectedFunctionTypes].forEach((selectedType) => {
+            if (selectedType.toLocaleLowerCase() === type.toLocaleLowerCase()) selectedFunctionTypes.delete(selectedType);
+        });
+        updateFunctionGroupPickerSummary();
+        scheduleFunctionGroupOverlayUpdate();
+
+        const selected = [...selectedFunctionTypes];
+        if (selected.length === 0) {
             setStatus("Function grouping is off");
             return;
         }
-        const count = Object.values(model?.GraphData?.Nodes || {}).filter((node) =>
-            String(node?.UserData?.NodeType || "").trim() === selectedType
-        ).length;
-        setStatus(count ? `Grouped ${count} node(s) by function: ${selectedType}` : `No nodes are assigned to ${selectedType}`);
+        const counts = selected.map((selectedType) => {
+            const count = Object.values(model?.GraphData?.Nodes || {}).filter((node) =>
+                isWorkFunction(node) && getNodeMacrocognitiveTypes(node).some((value) =>
+                    value.toLocaleLowerCase() === selectedType.toLocaleLowerCase()
+                )
+            ).length;
+            return `${selectedType}: ${count}`;
+        });
+        setStatus(`Grouped by ${selected.length} macrocognitive type(s) — ${counts.join("; ")}`);
     });
 }
+
+if (elements.clearFunctionGrouping) {
+    elements.clearFunctionGrouping.addEventListener("click", () => {
+        selectedFunctionTypes.clear();
+        if (elements.groupByFunctionTypeOptions) {
+            elements.groupByFunctionTypeOptions.querySelectorAll('input[data-function-type]').forEach((input) => {
+                input.checked = false;
+            });
+        }
+        updateFunctionGroupPickerSummary();
+        scheduleFunctionGroupOverlayUpdate();
+        if (elements.groupByFunction) elements.groupByFunction.open = false;
+        setStatus("Function grouping is off");
+    });
+}
+
+if (elements.groupByFunction) {
+    elements.groupByFunction.addEventListener("toggle", () => {
+        if (elements.groupByFunction.open) refreshFunctionGroupOptions();
+    });
+}
+
 
 elements.toggleLayers.addEventListener("click", () => {
     isLayeredView = !isLayeredView;
@@ -1682,11 +1948,26 @@ if (elements.nodeContextForm) {
         node.Type = selectedLayer.modelType;
         node.UserData.JSATLayer = selectedLayer.key;
 
-        // NodeType is a separate, user-defined macrocognitive category used
-        // exclusively by the Group by function visual overlay.
-        const macrocognitiveNodeType = elements.nodeTypeInput.value.trim();
-        if (macrocognitiveNodeType) node.UserData.NodeType = macrocognitiveNodeType;
-        else delete node.UserData.NodeType;
+        // NodeTypes is a list because a work function may support more than
+        // one macrocognitive function (for example, both diagnosis and monitoring).
+        if (isWorkFunction(node)) {
+            const normalizedNodeTypes = [];
+            const seenNodeTypes = new Set();
+            selectedNodeTypesInMenu.forEach((rawType) => {
+                const value = String(rawType || "").trim().replace(/\s+/g, " ");
+                const key = value.toLocaleLowerCase();
+                if (value && !seenNodeTypes.has(key)) {
+                    seenNodeTypes.add(key);
+                    normalizedNodeTypes.push(value);
+                }
+            });
+            if (normalizedNodeTypes.length) node.UserData.NodeTypes = normalizedNodeTypes;
+            else delete node.UserData.NodeTypes;
+        } else {
+            delete node.UserData.NodeTypes;
+        }
+        // Remove the old scalar property after it has been migrated to NodeTypes.
+        delete node.UserData.NodeType;
 
         node.UserData.Duration = duration;
 
@@ -1715,12 +1996,47 @@ if (elements.nodeContextForm) {
         }
 
         closeNodeContextMenu();
-        refreshFunctionGroupOptions(elements.groupByFunction?.value || "");
+        refreshFunctionGroupOptions();
         syncEditor();
         renderGraph();
         setStatus(`Updated properties for ${modelId}`);
     });
 }
+
+// Macrocognitive type chips are edited as a set: type a new/existing label,
+// press Enter or Add, and remove individual chips with their × control.
+if (elements.nodeTypeAdd) elements.nodeTypeAdd.addEventListener("click", addNodeTypeFromInput);
+if (elements.nodeTypeInput) {
+    elements.nodeTypeInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === ",") {
+            event.preventDefault();
+            addNodeTypeFromInput();
+        }
+    });
+}
+if (elements.nodeTypeChips) {
+    elements.nodeTypeChips.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-remove-node-type]");
+        if (!button) return;
+        const type = button.dataset.removeNodeType;
+        [...selectedNodeTypesInMenu].forEach((value) => {
+            if (value.toLocaleLowerCase() === String(type).toLocaleLowerCase()) selectedNodeTypesInMenu.delete(value);
+        });
+        renderNodeTypeChips();
+    });
+}
+
+// Multi-select grouping stays open while checkboxes are toggled. Click outside
+// or press Escape to dismiss the picker without clearing its current selection.
+document.addEventListener("pointerdown", (event) => {
+    if (!elements.groupByFunction?.open) return;
+    if (!elements.groupByFunction.contains(event.target)) elements.groupByFunction.open = false;
+});
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && elements.groupByFunction?.open) {
+        elements.groupByFunction.open = false;
+    }
+});
 
 // Keep capability and assignment selections logically consistent: an agent
 // cannot be assigned a function unless it is also marked as capable.
@@ -1742,6 +2058,7 @@ if (elements.agentRolesList) {
 
 if (elements.modelElementTypeInput) {
     elements.modelElementTypeInput.addEventListener('change', () => {
+        updateMacrocognitiveFieldVisibility();
         if (!currentNodeForMenu || !model) return;
         const node = model.GraphData.Nodes[currentNodeForMenu];
         if (node) populateAgentRoleControls(currentNodeForMenu, node);
