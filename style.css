@@ -315,6 +315,36 @@ h2 {
     background: #edf3ec !important;
 }
 
+.legend-layer-badge {
+    width: 16px !important;
+    height: 8px;
+    border: 0 !important;
+    border-radius: 999px;
+}
+
+.legend-competency {
+    background: #285d78 !important;
+}
+
+.legend-authority {
+    background: #176b5a !important;
+}
+
+.legend-warning {
+    display: inline-grid !important;
+    width: 14px !important;
+    height: 14px;
+    place-items: center;
+    border: 0 !important;
+    border-radius: 50%;
+    background: #c33b2f !important;
+    color: #fff;
+    font-size: 10px;
+    font-style: normal;
+    font-weight: 900;
+    line-height: 1;
+}
+
 .json-panel {
     display: flex;
     flex-direction: column;

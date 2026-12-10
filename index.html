@@ -266,6 +266,67 @@
         .function-group-swatch { width: 10px; height: 10px; border-radius: 3px; }
         .function-group-option-name { overflow: hidden; text-overflow: ellipsis; }
         .function-group-empty { margin: 9px 4px 3px; color: #72807a; font-size: 10px; line-height: 1.45; }
+        .role-layer-control { position: relative; }
+        .role-layer-control > summary {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-height: 36px;
+            padding: 0 12px;
+            border: 1px solid #bdcbc2;
+            background: #fbfcf9;
+            color: #36554b;
+            cursor: pointer;
+            font-size: 11px;
+            font-weight: 650;
+            list-style: none;
+            white-space: nowrap;
+        }
+        .role-layer-control > summary::-webkit-details-marker { display: none; }
+        .role-layer-control > summary::after { content: "▾"; color: #72807a; }
+        .role-layer-control[open] > summary { border-color: #8fa99a; }
+        .role-layer-control > summary:focus-visible { outline: 2px solid #9cc9b7; outline-offset: 2px; }
+        .role-layer-menu {
+            display: none;
+            position: absolute;
+            z-index: 210;
+            top: calc(100% + 7px);
+            right: 0;
+            width: 250px;
+            padding: 10px;
+            border: 1px solid #cbd6ce;
+            border-radius: 8px;
+            background: #fbfcf9;
+            box-shadow: 0 12px 30px rgba(22, 35, 30, .2);
+            white-space: normal;
+        }
+        .role-layer-control[open] .role-layer-menu { display: grid; gap: 9px; }
+        .role-layer-menu fieldset {
+            display: grid;
+            gap: 5px;
+            margin: 0;
+            padding: 7px 8px 8px;
+            border: 1px solid #d5ded8;
+            border-radius: 5px;
+        }
+        .role-layer-menu legend {
+            padding: 0 4px;
+            color: #72807a;
+            font-size: 9px;
+            font-weight: 800;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+        }
+        .role-layer-menu label {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            color: #36554b;
+            font-size: 11px;
+            cursor: pointer;
+        }
+        .role-layer-menu input { margin: 0; accent-color: #176b5a; }
+        .role-layer-menu p { margin: 0; color: #72807a; font-size: 9px; line-height: 1.4; }
         #node-macro-types-field[hidden] { display: none !important; }
         .node-type-entry { display: flex; align-items: stretch; gap: 6px; }
         .node-type-entry input { min-width: 0; flex: 1 1 auto; }
@@ -360,27 +421,45 @@
             overflow: hidden;
             pointer-events: none;
         }
-        .multi-agent-badge {
+        .role-layer-badge {
             position: absolute;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 19px;
-            padding: 2px 7px;
+            max-width: min(250px, calc(100% - 12px));
+            overflow: hidden;
+            padding: 3px 7px;
             border: 1px solid #fbfcf9;
             border-radius: 999px;
-            background: #176b5a;
+            background: #285d78;
             color: #fff;
             box-shadow: 0 2px 7px rgba(32, 44, 42, .2);
             font-size: 9px;
-            font-weight: 800;
-            line-height: 1;
+            font-weight: 750;
+            line-height: 1.2;
+            text-overflow: ellipsis;
             white-space: nowrap;
             transform: translate(-100%, -50%);
+        }
+        .role-layer-badge.authority { background: #176b5a; }
+        .role-layer-badge.competency { background: #285d78; }
+        .role-mismatch-badge {
+            position: absolute;
+            display: inline-grid;
+            width: 19px;
+            height: 19px;
+            place-items: center;
+            border: 1px solid #fff;
+            border-radius: 50%;
+            background: #c33b2f;
+            color: white;
+            box-shadow: 0 2px 7px rgba(32, 44, 42, .2);
+            font-size: 13px;
+            font-weight: 900;
+            line-height: 1;
+            transform: translate(-50%, -50%);
         }
         @media (max-width: 600px) {
             .group-by-function-control { flex: 1 1 auto; justify-content: space-between; }
             .function-group-options { right: 0; width: min(254px, calc(100vw - 40px)); }
+            .role-layer-menu { right: 0; width: min(250px, calc(100vw - 40px)); }
         }
     </style>
 
@@ -418,6 +497,23 @@
                 <button id="toggle-layers" class="button secondary" type="button">
                     JSAT Layered View: OFF
                 </button>
+
+                <details id="role-layer-control" class="role-layer-control">
+                    <summary>Agent layers</summary>
+                    <div class="role-layer-menu">
+                        <fieldset>
+                            <legend>Show layers</legend>
+                            <label><input id="show-competency-layer" type="checkbox"> Competency</label>
+                            <label><input id="show-authority-layer" type="checkbox" checked> Authority</label>
+                        </fieldset>
+                        <fieldset>
+                            <legend>Edit with drag and drop</legend>
+                            <label><input id="edit-competency-layer" name="editable-role-layer" type="radio" value="competency"> Competency</label>
+                            <label><input id="edit-authority-layer" name="editable-role-layer" type="radio" value="authority" checked> Authority</label>
+                        </fieldset>
+                        <p>Drop a function into an agent to add membership. Drag it out of its current compound to remove that membership.</p>
+                    </div>
+                </details>
 
                 <div class="group-by-function-control" aria-label="Group nodes by macrocognitive function type">
                     <span class="group-by-function-title">Group by function</span>
@@ -482,7 +578,7 @@
             </div>
 
             <p class="hint">
-                Drag work functions into agent groups to change allocation.
+                Choose an agent layer, then drag functions into compounds to add membership.
                 Select two nodes to connect them.
             </p>
         </section>
@@ -560,7 +656,10 @@
                 <div class="legend">
                     <span><i class="legend-function"></i> Work function</span>
                     <span><i class="legend-resource"></i> Resource</span>
-                    <span><i class="legend-agent"></i> Agent allocation target</span>
+                    <span><i class="legend-agent"></i><span id="agent-layer-legend">Agent compound: Authority (editable)</span></span>
+                    <span><i class="legend-layer-badge legend-competency"></i> Competency membership badge</span>
+                    <span><i class="legend-layer-badge legend-authority"></i> Authority membership badge</span>
+                    <span><i class="legend-warning">!</i> Authority without competency</span>
                 </div>
 
             </section>
@@ -793,7 +892,7 @@
                     <span class="agent-roles-summary-hint">Manage agents</span>
                 </summary>
                 <div class="agent-roles-content">
-                    <p class="agent-roles-help">Mark agents with the competency to perform this function and those with authority over it. Multiple agents with authority represent shared performance.</p>
+                    <p class="agent-roles-help">Mark agents with the competency to perform this function and those with authority over it. This editor does not specify whether multiple agents must act jointly.</p>
                     <div class="agent-role-header" aria-hidden="true">
                         <span>Agent</span>
                         <span>Competency</span>
@@ -853,7 +952,7 @@
 
     <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
-    <script src="app.js?v=20261208-multi-macrocognitive-types-v1"></script>
+    <script src="app.js?v=20261210-agent-role-layers-v1"></script>
 
 </body>
 </html>

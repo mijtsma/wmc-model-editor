@@ -5,6 +5,10 @@ A browser-based editor for JSON graph models with `GraphData.Nodes`,
 it in the graph or full JSON editor, then use **Download JSON** to save it.
 Each agent stores capable node IDs in `Competency` and active assignments in
 `Authority`; older `Node.UserData.CapableAgents` entries are migrated on load.
+Use **Agent layers** to show either or both relationships and choose which one
+drag-and-drop edits. Dropping a function into an agent adds that membership;
+dragging it out removes the membership represented by its current compound.
+Authority without competency is retained and flagged in the graph.
 Graph operations support WMC work-function and resource types; other model
 fields are preserved by the JSON editor. A generic example model is loaded on
 startup and can be replaced with your own JSON.
