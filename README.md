@@ -3,6 +3,22 @@
 A browser-based editor for JSON graph models with `GraphData.Nodes`,
 `GraphData.Edges`, and `GraphData.Agents`. Open a model with **Open JSON**, edit
 it in the graph or full JSON editor, then use **Download JSON** to save it.
+Format version 2 stores ordered `Competency` and `Authority` agent-ID arrays
+inside each function's `UserData`; the first entry is its primary agent.
+`GraphData.Agents` is an object keyed by agent ID with empty objects as entries.
+Unversioned legacy models are migrated when loaded.
+
+Use **Agent layers** to show either or both relationships and choose which one
+drag-and-drop edits. Competency memberships are all visualized: the primary
+uses the compound and additional memberships use links. Authority is simplified
+in the competency view. In the authority view, the primary uses the compound
+and additional authority assignments appear as links only when there are
+multiple assignments. Competency links remain visible in either view. Dropping
+a function into an agent while editing authority replaces all its authority
+assignments with that agent; dragging it out clears them. Node properties and
+JSON can still assign multiple authorities. Authority without competency is
+retained and flagged in the authority view. The format does not define whether
+multiple agents must act jointly.
 Graph operations support WMC work-function and resource types; other model
 fields are preserved by the JSON editor. A generic example model is loaded on
 startup and can be replaced with your own JSON.
