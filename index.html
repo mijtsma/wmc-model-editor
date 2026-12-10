@@ -306,6 +306,9 @@
             top: calc(100% + 7px);
             left: 0;
             width: min(250px, calc(100vw - 40px));
+            max-height: min(76vh, 620px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
             padding: 10px;
             border: 1px solid #cbd6ce;
             border-radius: 8px;
@@ -340,6 +343,37 @@
         }
         .role-layer-menu input { margin: 0; accent-color: #176b5a; }
         .role-layer-menu p { margin: 0; color: #72807a; font-size: 9px; line-height: 1.4; }
+        .visualization-mode-controls,
+        .visualization-analysis-controls {
+            display: grid;
+            gap: 5px;
+        }
+        .visualization-mode-controls .button,
+        .visualization-analysis-controls .button {
+            min-height: 31px;
+            padding: 0 7px;
+            font-size: 10px;
+        }
+        .visualization-analysis-controls {
+            grid-template-columns: 1fr 1fr;
+        }
+        #clear-analysis {
+            grid-column: 1 / -1;
+            justify-self: start;
+            margin-left: 0 !important;
+        }
+        .role-layer-menu .function-group-picker { min-width: 0; }
+        .role-layer-menu .function-group-picker > summary {
+            width: 100%;
+            max-width: none;
+        }
+        .role-layer-menu .function-group-options {
+            position: static;
+            width: auto;
+            max-height: 220px;
+            margin-top: 5px;
+            box-shadow: none;
+        }
         #node-macro-types-field[hidden] { display: none !important; }
         .node-type-entry { display: flex; align-items: stretch; gap: 6px; }
         .node-type-entry input { min-width: 0; flex: 1 1 auto; }
@@ -482,26 +516,6 @@
             </div>
 
             <div class="top-actions">
-                <button id="toggle-tutorial" class="button secondary"
-                    style="color: #176b5a;" type="button">
-                    Tutorial Mode: ON
-                </button>
-
-                <button id="toggle-layers" class="button secondary" type="button">
-                    JSAT Layered View: OFF
-                </button>
-
-                <div class="group-by-function-control" aria-label="Group nodes by macrocognitive function type">
-                    <span class="group-by-function-title">Group by function</span>
-                    <details id="group-by-function" class="function-group-picker">
-                        <summary id="group-by-function-summary">Off</summary>
-                        <div id="group-by-function-options" class="function-group-options">
-                            <button id="group-by-function-off" class="function-group-off" type="button">Off · Clear selection</button>
-                            <div id="group-by-function-type-options" class="function-group-type-options"></div>
-                        </div>
-                    </details>
-                </div>
-
                 <input id="file-input" type="file"
                     accept=".json,application/json" hidden>
 
@@ -560,49 +574,6 @@
         </section>
 
 
-        <!-- GRAPH ANALYSIS TOOLBAR -->
-
-        <section class="toolbar" aria-label="Graph Analysis"
-            style="margin-top: 8px; border-top: 0;">
-
-            <div class="toolbar-group">
-
-                <span class="eyebrow"
-                    style="margin-right: 8px; align-self: center;">
-                    ANALYZE
-                </span>
-
-                <button id="analyze-interdependence"
-                    class="button secondary" type="button">
-                    Interdependence
-                </button>
-
-                <button id="analyze-cycles"
-                    class="button secondary" type="button">
-                    Functional Cycles
-                </button>
-
-                <button id="analyze-betweenness"
-                    class="button secondary" type="button">
-                    High Betweenness
-                </button>
-
-                <button id="clear-analysis"
-                    class="text-button"
-                    style="margin-left: 12px;" type="button">
-                    Clear
-                </button>
-
-            </div>
-
-            <p class="hint">
-                Click to visually highlight system bottlenecks,
-                feedback loops, and cross-agent links.
-            </p>
-
-        </section>
-
-
         <!-- MAIN WORKSPACE -->
 
         <section class="workspace">
@@ -624,7 +595,7 @@
 
                 <div id="graph-stage">
                     <details id="role-layer-control" class="role-layer-control">
-                        <summary aria-label="Agent layers" title="Agent layers">
+                        <summary aria-label="Graph visualization options" title="Graph visualization options">
                             <svg class="layers-icon" viewBox="0 0 24 24" aria-hidden="true">
                                 <path d="m12 3 9 5-9 5-9-5 9-5Z"></path>
                                 <path d="m3 12 9 5 9-5"></path>
@@ -641,6 +612,32 @@
                                 <legend>Edit with drag and drop</legend>
                                 <label><input id="edit-competency-layer" name="editable-role-layer" type="radio" value="competency"> Competency</label>
                                 <label><input id="edit-authority-layer" name="editable-role-layer" type="radio" value="authority" checked> Authority</label>
+                            </fieldset>
+                            <fieldset>
+                                <legend>View settings</legend>
+                                <div class="visualization-mode-controls">
+                                    <button id="toggle-tutorial" class="button secondary" type="button">Tutorial Mode: ON</button>
+                                    <button id="toggle-layers" class="button secondary" type="button">JSAT Layered View: OFF</button>
+                                </div>
+                            </fieldset>
+                            <fieldset>
+                                <legend>Graph highlights</legend>
+                                <div class="visualization-analysis-controls">
+                                    <button id="analyze-interdependence" class="button secondary" type="button">Interdependence</button>
+                                    <button id="analyze-cycles" class="button secondary" type="button">Functional Cycles</button>
+                                    <button id="analyze-betweenness" class="button secondary" type="button">High Betweenness</button>
+                                    <button id="clear-analysis" class="text-button" type="button">Clear highlights</button>
+                                </div>
+                            </fieldset>
+                            <fieldset>
+                                <legend>Group by function</legend>
+                                <details id="group-by-function" class="function-group-picker">
+                                    <summary id="group-by-function-summary">Off</summary>
+                                    <div id="group-by-function-options" class="function-group-options">
+                                        <button id="group-by-function-off" class="function-group-off" type="button">Off · Clear selection</button>
+                                        <div id="group-by-function-type-options" class="function-group-type-options"></div>
+                                    </div>
+                                </details>
                             </fieldset>
                             <p>Competency links stay visible in either view. Competency view hides authority. Authority view shows additional authority links only when multiple assignments exist; dropping onto an agent replaces all authority assignments.</p>
                         </div>
