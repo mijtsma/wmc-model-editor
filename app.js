@@ -195,6 +195,14 @@ function validateModel(value) {
         for (const nodeId of agent.Authority) {
             if (!nodeIds.has(nodeId)) throw new Error(`Agent "${agentName}" has an unknown node in Authority: "${nodeId}".`);
         }
+        if (!Object.hasOwn(agent, "Competency")) agent.Competency = [];
+        if (!Array.isArray(agent.Competency)) throw new Error(`Agent "${agentName}" must have a Competency array.`);
+        const competency = new Set(agent.Competency);
+        for (const nodeId of competency) {
+            if (!nodeIds.has(nodeId)) throw new Error(`Agent "${agentName}" has an unknown node in Competency: "${nodeId}".`);
+        }
+        agent.Authority.forEach((nodeId) => competency.add(nodeId));
+        agent.Competency = [...competency];
     }
     for (const [nodeId, node] of Object.entries(graph.Nodes)) {
         const capableAgents = node?.UserData?.CapableAgents;
@@ -204,7 +212,13 @@ function validateModel(value) {
                 if (typeof agentName !== "string" || !Object.hasOwn(graph.Agents, agentName)) {
                     throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentName)}".`);
                 }
+                const competency = new Set(graph.Agents[agentName].Competency);
+                competency.add(nodeId);
+                graph.Agents[agentName].Competency = [...competency];
             }
+        }
+        if (node?.UserData && typeof node.UserData === "object" && !Array.isArray(node.UserData)) {
+            delete node.UserData.CapableAgents;
         }
 
         // NodeTypes is the multi-valued macrocognitive classification. The old
@@ -590,7 +604,11 @@ function populateAgentRoleControls(nodeId, node) {
         return;
     }
 
-    const capable = new Set(Array.isArray(node?.UserData?.CapableAgents) ? node.UserData.CapableAgents : []);
+    const capable = new Set(
+        Object.entries(model?.GraphData?.Agents || {})
+            .filter(([, agent]) => Array.isArray(agent?.Competency) && agent.Competency.includes(nodeId))
+            .map(([agentName]) => agentName)
+    );
     const assigned = new Set(getAssignedAgentNames(nodeId));
     // An active assignment necessarily implies the agent is capable.
     assigned.forEach((name) => capable.add(name));
@@ -612,7 +630,7 @@ function populateAgentRoleControls(nodeId, node) {
         capableInput.dataset.agentRole = 'capable';
         capableInput.dataset.agentName = agentName;
         capableInput.checked = capable.has(agentName);
-        capableLabel.append(capableInput, document.createTextNode(' Can perform'));
+        capableLabel.append(capableInput, document.createTextNode(' Competency'));
         row.appendChild(capableLabel);
 
         const assignedLabel = document.createElement('label');
@@ -622,7 +640,7 @@ function populateAgentRoleControls(nodeId, node) {
         assignedInput.dataset.agentRole = 'assigned';
         assignedInput.dataset.agentName = agentName;
         assignedInput.checked = assigned.has(agentName);
-        assignedLabel.append(assignedInput, document.createTextNode(' Assigned'));
+        assignedLabel.append(assignedInput, document.createTextNode(' Authority'));
         row.appendChild(assignedLabel);
 
         list.appendChild(row);
@@ -1163,10 +1181,9 @@ function syncAllocationForDraggedNode(cyNode) {
     }
     if (nextPrimary && model.GraphData.Agents[nextPrimary]) {
         model.GraphData.Agents[nextPrimary].Authority.push(nodeId);
-        if (!modelNode.UserData || typeof modelNode.UserData !== 'object' || Array.isArray(modelNode.UserData)) modelNode.UserData = {};
-        const capable = new Set(Array.isArray(modelNode.UserData.CapableAgents) ? modelNode.UserData.CapableAgents : []);
-        capable.add(nextPrimary);
-        modelNode.UserData.CapableAgents = [...capable];
+        const capable = new Set(model.GraphData.Agents[nextPrimary].Competency);
+        capable.add(nodeId);
+        model.GraphData.Agents[nextPrimary].Competency = [...capable];
     }
 
     const nextAssignments = nextPrimary ? [nextPrimary] : [];
@@ -1649,7 +1666,7 @@ function addNode() {
 }
 function addAgent() {
     const agents = model.GraphData.Agents; const name = uniqueKey("NewAgent", agents);
-    agents[name] = { Authority: [] };
+    agents[name] = { Authority: [], Competency: [] };
     renderGraph(); syncEditor(); setStatus(`Added agent "${name}"`);
 }
 function addResource() {
@@ -1712,19 +1729,15 @@ function deleteSelected() {
         else if (element.data("modelId")) nodeIds.add(element.data("modelId"));
     });
     for (const name of agentNames) delete model.GraphData.Agents[name];
-    if (agentNames.size) {
-        Object.values(model.GraphData.Nodes).forEach((node) => {
-            if (!Array.isArray(node?.UserData?.CapableAgents)) return;
-            node.UserData.CapableAgents = node.UserData.CapableAgents.filter((name) => !agentNames.has(name));
-            if (node.UserData.CapableAgents.length === 0) delete node.UserData.CapableAgents;
-        });
-    }
     for (const id of nodeIds) {
         delete model.GraphData.Nodes[id];
         nodePositions.delete(id);
         layeredNodePositions.delete(id);
     }
-    for (const agent of Object.values(model.GraphData.Agents)) agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
+    for (const agent of Object.values(model.GraphData.Agents)) {
+        agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
+        agent.Competency = agent.Competency.filter((id) => !nodeIds.has(id));
+    }
     model.GraphData.Edges = model.GraphData.Edges.filter((edge, index) => !edgeIndexes.has(index) && !nodeIds.has(edge.Source) && !nodeIds.has(edge.Target));
     refreshFunctionGroupOptions();
     renderGraph(); syncEditor(); setStatus("Selected graph elements deleted");
@@ -1973,15 +1986,17 @@ if (elements.nodeContextForm) {
 
         if (isWorkFunction(node)) {
             const { capableAgents, assignedAgents } = readAgentRolesFromMenu();
-            const normalizedCapableAgents = [...new Set([...capableAgents, ...assignedAgents])];
-            if (normalizedCapableAgents.length) node.UserData.CapableAgents = normalizedCapableAgents;
-            else delete node.UserData.CapableAgents;
 
-            // The existing GraphData.Agents[*].Authority arrays encode active
+            // GraphData.Agents[*].Authority arrays encode active
             // assignment. A function ID may appear in more than one Authority
             // array to represent shared performance by multiple agents.
             Object.values(model.GraphData.Agents).forEach((agent) => {
                 agent.Authority = agent.Authority.filter((id) => id !== modelId);
+                agent.Competency = agent.Competency.filter((id) => id !== modelId);
+            });
+            capableAgents.forEach((agentName) => {
+                const agent = model.GraphData.Agents[agentName];
+                if (agent && !agent.Competency.includes(modelId)) agent.Competency.push(modelId);
             });
             assignedAgents.forEach((agentName) => {
                 const agent = model.GraphData.Agents[agentName];
@@ -1991,8 +2006,8 @@ if (elements.nodeContextForm) {
             // Resources are not directly allocated as work functions.
             Object.values(model.GraphData.Agents).forEach((agent) => {
                 agent.Authority = agent.Authority.filter((id) => id !== modelId);
+                agent.Competency = agent.Competency.filter((id) => id !== modelId);
             });
-            delete node.UserData.CapableAgents;
         }
 
         closeNodeContextMenu();

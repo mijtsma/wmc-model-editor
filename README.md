@@ -3,6 +3,8 @@
 A browser-based editor for JSON graph models with `GraphData.Nodes`,
 `GraphData.Edges`, and `GraphData.Agents`. Open a model with **Open JSON**, edit
 it in the graph or full JSON editor, then use **Download JSON** to save it.
+Each agent stores capable node IDs in `Competency` and active assignments in
+`Authority`; older `Node.UserData.CapableAgents` entries are migrated on load.
 Graph operations support WMC work-function and resource types; other model
 fields are preserved by the JSON editor. A generic example model is loaded on
 startup and can be replaced with your own JSON.

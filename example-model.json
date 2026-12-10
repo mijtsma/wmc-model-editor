@@ -29,6 +29,9 @@
       "ExampleAgent": {
         "Authority": [
           "ExampleAction"
+        ],
+        "Competency": [
+          "ExampleAction"
         ]
       }
     }
