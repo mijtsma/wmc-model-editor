@@ -58,7 +58,7 @@ const elements = {
     groupByFunctionTypeOptions: document.querySelector("#group-by-function-type-options"),
     clearFunctionGrouping: document.querySelector("#group-by-function-off"),
     functionGroupOverlay: document.querySelector("#function-group-overlay"),
-    multiAgentAssignmentOverlay: document.querySelector("#multi-agent-assignment-overlay")
+    roleMismatchOverlay: document.querySelector("#role-mismatch-overlay")
 };
 
 const modelUrl = "./example-model.json";
@@ -86,10 +86,6 @@ const hasRenderedView = { standard: false, layered: false };
 let isLayeredView = false;
 let visibleRoleLayers = new Set(["authority"]);
 let editableRoleLayer = "authority";
-const preferredCompoundAgentByLayer = {
-    competency: new Map(),
-    authority: new Map()
-};
 
 // These are the four canonical layers used by the JSAT layered view. The
 // selected layer is stored in UserData.JSATLayer, while Type retains the
@@ -209,42 +205,127 @@ function validateModel(value) {
     if (!graph || typeof graph !== "object" || Array.isArray(graph)) throw new Error("The JSON must contain a GraphData object.");
     if (!graph.Nodes || typeof graph.Nodes !== "object" || Array.isArray(graph.Nodes)) throw new Error("GraphData.Nodes must be an object keyed by node ID.");
     if (!Array.isArray(graph.Edges)) throw new Error("GraphData.Edges must be an array.");
-    if (!graph.Agents || typeof graph.Agents !== "object" || Array.isArray(graph.Agents)) throw new Error("GraphData.Agents must be an object keyed by agent name.");
+    if (!graph.Agents || typeof graph.Agents !== "object" || Array.isArray(graph.Agents)) throw new Error("GraphData.Agents must be an object keyed by agent ID.");
+
+    const isVersioned = Object.hasOwn(value, "ModelFormatVersion");
+    if (isVersioned && value.ModelFormatVersion !== 2) {
+        throw new Error(`Unsupported ModelFormatVersion "${value.ModelFormatVersion}".`);
+    }
 
     const nodeIds = new Set(Object.keys(graph.Nodes));
+    const getFunctionNode = (nodeId, role, agentName) => {
+        const node = graph.Nodes[nodeId];
+        if (!nodeIds.has(nodeId) || !node || typeof node !== "object" || Array.isArray(node)) {
+            throw new Error(`Agent "${agentName}" has an unknown node in ${role}: "${nodeId}".`);
+        }
+        if (!isWorkFunction(node)) {
+            throw new Error(`Agent "${agentName}" has a non-function node in ${role}: "${nodeId}".`);
+        }
+        return node;
+    };
+    const ensureFunctionUserData = (nodeId, node) => {
+        if (node.UserData == null) node.UserData = {};
+        if (typeof node.UserData !== "object" || Array.isArray(node.UserData)) {
+            throw new Error(`Function "${nodeId}" UserData must be an object.`);
+        }
+        return node.UserData;
+    };
+    const addUnique = (array, value) => {
+        if (!array.includes(value)) array.push(value);
+    };
+
     for (const [index, edge] of graph.Edges.entries()) {
         if (!edge || typeof edge !== "object" || Array.isArray(edge)) throw new Error(`Edge ${index + 1} must be an object.`);
         if (!nodeIds.has(edge.Source) || !nodeIds.has(edge.Target)) throw new Error(`Edge ${index + 1} references a node that does not exist.`);
     }
-    for (const [agentName, agent] of Object.entries(graph.Agents)) {
-        if (!agent || typeof agent !== "object" || Array.isArray(agent)) throw new Error(`Agent "${agentName}" must be an object.`);
-        if (!Array.isArray(agent.Authority)) throw new Error(`Agent "${agentName}" must have an Authority array.`);
-        for (const nodeId of agent.Authority) {
-            if (!nodeIds.has(nodeId)) throw new Error(`Agent "${agentName}" has an unknown node in Authority: "${nodeId}".`);
-        }
-        if (!Object.hasOwn(agent, "Competency")) agent.Competency = [...agent.Authority];
-        if (!Array.isArray(agent.Competency)) throw new Error(`Agent "${agentName}" must have a Competency array.`);
-        const competency = new Set(agent.Competency);
-        for (const nodeId of competency) {
-            if (!nodeIds.has(nodeId)) throw new Error(`Agent "${agentName}" has an unknown node in Competency: "${nodeId}".`);
-        }
-        agent.Competency = [...competency];
-    }
-    for (const [nodeId, node] of Object.entries(graph.Nodes)) {
-        const capableAgents = node?.UserData?.CapableAgents;
-        if (capableAgents != null) {
-            if (!Array.isArray(capableAgents)) throw new Error(`Node "${nodeId}" UserData.CapableAgents must be an array of agent names.`);
-            for (const agentName of capableAgents) {
-                if (typeof agentName !== "string" || !Object.hasOwn(graph.Agents, agentName)) {
-                    throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentName)}".`);
-                }
-                const competency = new Set(graph.Agents[agentName].Competency);
-                competency.add(nodeId);
-                graph.Agents[agentName].Competency = [...competency];
+
+    if (isVersioned) {
+        for (const [agentId, agent] of Object.entries(graph.Agents)) {
+            if (!agent || typeof agent !== "object" || Array.isArray(agent)) {
+                throw new Error(`Agent registry entry "${agentId}" must be an empty object.`);
+            }
+            if (Object.keys(agent).length) {
+                throw new Error(`Agent registry entry "${agentId}" must not contain properties.`);
             }
         }
-        if (node?.UserData && typeof node.UserData === "object" && !Array.isArray(node.UserData)) {
-            delete node.UserData.CapableAgents;
+    } else {
+        const legacyMemberships = [];
+        for (const [agentId, agent] of Object.entries(graph.Agents)) {
+            if (!agent || typeof agent !== "object" || Array.isArray(agent)) throw new Error(`Agent "${agentId}" must be an object.`);
+            if (!Array.isArray(agent.Authority)) throw new Error(`Agent "${agentId}" must have an Authority array.`);
+            const competency = Object.hasOwn(agent, "Competency") ? agent.Competency : agent.Authority;
+            if (!Array.isArray(competency)) throw new Error(`Agent "${agentId}" must have a Competency array.`);
+            agent.Authority.forEach((nodeId) => getFunctionNode(nodeId, "Authority", agentId));
+            competency.forEach((nodeId) => getFunctionNode(nodeId, "Competency", agentId));
+            legacyMemberships.push({ agentId, authority: agent.Authority, competency });
+        }
+
+        for (const [nodeId, node] of Object.entries(graph.Nodes)) {
+            if (node && typeof node === "object" && !Array.isArray(node) && isWorkFunction(node)) {
+                const userData = ensureFunctionUserData(nodeId, node);
+                for (const role of ["Competency", "Authority"]) {
+                    if (Object.hasOwn(userData, role) && !Array.isArray(userData[role])) {
+                        throw new Error(`Function "${nodeId}" UserData.${role} must be an array of agent IDs.`);
+                    }
+                    userData[role] = Array.isArray(userData[role]) ? [...userData[role]] : [];
+                }
+            }
+        }
+        for (const { agentId, authority, competency } of legacyMemberships) {
+            authority.forEach((nodeId) => addUnique(graph.Nodes[nodeId].UserData.Authority, agentId));
+            competency.forEach((nodeId) => addUnique(graph.Nodes[nodeId].UserData.Competency, agentId));
+        }
+        for (const [nodeId, node] of Object.entries(graph.Nodes)) {
+            const capableAgents = node?.UserData?.CapableAgents;
+            if (capableAgents != null) {
+                if (!Array.isArray(capableAgents)) throw new Error(`Node "${nodeId}" UserData.CapableAgents must be an array of agent IDs.`);
+                if (!node || !isWorkFunction(node)) {
+                    if (capableAgents.length) throw new Error(`Node "${nodeId}" cannot have competency memberships because it is not a function.`);
+                }
+                for (const agentId of capableAgents) {
+                    if (typeof agentId !== "string" || !Object.hasOwn(graph.Agents, agentId)) {
+                        throw new Error(`Node "${nodeId}" lists an unknown agent in UserData.CapableAgents: "${String(agentId)}".`);
+                    }
+                    addUnique(graph.Nodes[nodeId].UserData.Competency, agentId);
+                }
+            }
+            if (node?.UserData && typeof node.UserData === "object" && !Array.isArray(node.UserData)) {
+                delete node.UserData.CapableAgents;
+            }
+        }
+        graph.Agents = Object.fromEntries(Object.keys(graph.Agents).map((agentId) => [agentId, {}]));
+        value.ModelFormatVersion = 2;
+    }
+
+    for (const [nodeId, node] of Object.entries(graph.Nodes)) {
+        if (!node || typeof node !== "object" || Array.isArray(node)) {
+            throw new Error(`Node "${nodeId}" must be an object.`);
+        }
+        if (isVersioned && node.UserData && typeof node.UserData === "object" &&
+            !Array.isArray(node.UserData) && Object.hasOwn(node.UserData, "CapableAgents")) {
+            throw new Error(`Node "${nodeId}" uses legacy UserData.CapableAgents; remove it from this version 2 model.`);
+        }
+        if (isWorkFunction(node)) {
+            const userData = ensureFunctionUserData(nodeId, node);
+            for (const role of ["Competency", "Authority"]) {
+                if (!Object.hasOwn(userData, role)) userData[role] = [];
+                if (!Array.isArray(userData[role])) throw new Error(`Function "${nodeId}" UserData.${role} must be an array of agent IDs.`);
+                const orderedMembers = [];
+                for (const agentId of userData[role]) {
+                    if (typeof agentId !== "string" || !Object.hasOwn(graph.Agents, agentId)) {
+                        throw new Error(`Function "${nodeId}" lists an unknown agent in UserData.${role}: "${String(agentId)}".`);
+                    }
+                    addUnique(orderedMembers, agentId);
+                }
+                userData[role] = orderedMembers;
+            }
+        } else if (node.UserData && typeof node.UserData === "object" && !Array.isArray(node.UserData)) {
+            for (const role of ["Competency", "Authority"]) {
+                if (Array.isArray(node.UserData[role]) && node.UserData[role].length) {
+                    throw new Error(`Node "${nodeId}" cannot have ${role} memberships because it is not a function.`);
+                }
+                delete node.UserData[role];
+            }
         }
 
         // NodeTypes is the multi-valued macrocognitive classification. The old
@@ -328,6 +409,9 @@ function refreshSelection() {
         return;
     }
     elements.selection.textContent = selected.map((element) => {
+        if (element.isEdge() && element.data("kind") === "role-membership") {
+            return `${element.data("roleLayer")} membership: ${element.data("modelId")} — ${element.data("agentId")}`;
+        }
         if (element.isEdge()) return `${element.data("sourceModelId")} → ${element.data("targetModelId")}`;
         return element.data("modelId") || element.data("agentName");
     }).join(", ");
@@ -598,11 +682,8 @@ function refreshFunctionGroupOptions() {
 }
 
 function getAgentNamesForNode(nodeId, roleLayer) {
-    const members = [];
-    for (const [agentName, agent] of Object.entries(model?.GraphData?.Agents || {})) {
-        if (Array.isArray(agent?.[roleLayer]) && agent[roleLayer].includes(nodeId)) members.push(agentName);
-    }
-    return members;
+    const members = model?.GraphData?.Nodes?.[nodeId]?.UserData?.[roleLayer];
+    return Array.isArray(members) ? members : [];
 }
 
 function getAssignedAgentNames(nodeId) {
@@ -683,6 +764,16 @@ function readAgentRolesFromMenu() {
         if (assigned?.checked) assignedAgents.add(agentName);
     });
     return { capableAgents: [...capableAgents], assignedAgents: [...assignedAgents] };
+}
+
+function retainRoleMemberOrder(currentMembers, selectedMembers) {
+    const selected = new Set(selectedMembers);
+    const ordered = (Array.isArray(currentMembers) ? currentMembers : [])
+        .filter((agentId) => selected.has(agentId));
+    selectedMembers.forEach((agentId) => {
+        if (!ordered.includes(agentId)) ordered.push(agentId);
+    });
+    return ordered;
 }
 
 function positionNodeContextMenu(node) {
@@ -898,20 +989,20 @@ function updateFunctionGroupOverlay() {
     });
 }
 
-let multiAgentAssignmentOverlayFrame = null;
-function scheduleMultiAgentAssignmentOverlayUpdate() {
-    if (multiAgentAssignmentOverlayFrame !== null) return;
-    multiAgentAssignmentOverlayFrame = requestAnimationFrame(() => {
-        multiAgentAssignmentOverlayFrame = null;
-        updateMultiAgentAssignmentOverlay();
+let roleMismatchOverlayFrame = null;
+function scheduleRoleMismatchOverlayUpdate() {
+    if (roleMismatchOverlayFrame !== null) return;
+    roleMismatchOverlayFrame = requestAnimationFrame(() => {
+        roleMismatchOverlayFrame = null;
+        updateRoleMismatchOverlay();
     });
 }
 
-function updateMultiAgentAssignmentOverlay() {
-    const layer = elements.multiAgentAssignmentOverlay;
+function updateRoleMismatchOverlay() {
+    const layer = elements.roleMismatchOverlay;
     if (!layer) return;
     layer.replaceChildren();
-    if (!cy || !elements.graphStage || !elements.canvas) return;
+    if (editableRoleLayer !== "authority" || !cy || !elements.graphStage || !elements.canvas) return;
 
     const stageRect = elements.graphStage.getBoundingClientRect();
     const graphRect = elements.canvas.getBoundingClientRect();
@@ -924,58 +1015,21 @@ function updateMultiAgentAssignmentOverlay() {
         if (node.data('kind') !== 'work-function') return;
         const competencyAgents = node.data('competencyAgents') || [];
         const authorityAgents = node.data('authorityAgents') || [];
-        const activeLayer = editableRoleLayer;
-        const activeAgents = activeLayer === "competency"
-            ? competencyAgents
-            : activeLayer === "authority" ? authorityAgents : [];
-        const secondaryLayer = activeLayer === "competency" ? "authority" : "competency";
-        const secondaryVisible = visibleRoleLayers.has(secondaryLayer);
-        const secondaryAgents = secondaryLayer === "competency" ? competencyAgents : authorityAgents;
         const missingCompetency = authorityAgents.filter((agentName) => !competencyAgents.includes(agentName));
+        if (!missingCompetency.length) return;
 
         const box = node.renderedBoundingBox();
         if (box.x2 < 0 || box.y2 < 0 || box.x1 > graphWidth || box.y1 > graphHeight) return;
 
         const badgeLeft = graphOriginX + Math.min(graphWidth - 4, box.x2 - 2);
-        let badgeIndex = missingCompetency.length ? 1 : 0;
-        const addBadge = (className, text, title) => {
-            const badge = document.createElement('span');
-            badge.className = className;
-            badge.textContent = text;
-            badge.title = title;
-            badge.setAttribute('aria-label', title);
-            badge.style.left = `${badgeLeft}px`;
-            badge.style.top = `${graphOriginY + Math.max(5, box.y1 + 8 + badgeIndex * 20)}px`;
-            badgeIndex += 1;
-            layer.appendChild(badge);
-        };
-
-        if (activeAgents.length > 1) {
-            const activeLabel = activeLayer === "competency" ? "Competency" : "Authority";
-            addBadge(
-                `role-layer-badge ${activeLayer}`,
-                `${activeLabel} ×${activeAgents.length}`,
-                `${activeLabel} agents: ${activeAgents.join(', ')}`
-            );
-        }
-        if (secondaryVisible && secondaryAgents.length) {
-            const secondaryLabel = secondaryLayer === "competency" ? "Competency" : "Authority";
-            addBadge(
-                `role-layer-badge ${secondaryLayer}`,
-                `${secondaryLabel}: ${secondaryAgents.join(', ')}`,
-                `${secondaryLabel} agents: ${secondaryAgents.join(', ')}`
-            );
-        }
-        if (missingCompetency.length) {
-            const warning = document.createElement('span');
-            warning.className = 'role-mismatch-badge';
-            warning.textContent = '!';
-            warning.title = `Authority without competency: ${missingCompetency.join(', ')}`;
-            warning.setAttribute('aria-label', warning.title);
-            warning.style.left = `${badgeLeft - 8}px`;
-            warning.style.top = `${graphOriginY + Math.max(5, box.y1 + 8)}px`;
-            layer.appendChild(warning);
-        }
+        const warning = document.createElement('span');
+        warning.className = 'role-mismatch-badge';
+        warning.textContent = '!';
+        warning.title = `Authority without competency: ${missingCompetency.join(', ')}`;
+        warning.setAttribute('aria-label', warning.title);
+        warning.style.left = `${badgeLeft - 8}px`;
+        warning.style.top = `${graphOriginY + Math.max(5, box.y1 + 8)}px`;
+        layer.appendChild(warning);
     });
 }
 
@@ -983,7 +1037,7 @@ function updateMultiAgentAssignmentOverlay() {
 // Cytoscape is rebuilt when the view or grouping selection changes.
 window.addEventListener("resize", () => {
     scheduleFunctionGroupOverlayUpdate();
-    scheduleMultiAgentAssignmentOverlayUpdate();
+    scheduleRoleMismatchOverlayUpdate();
     repositionCurrentNodeContextMenu();
 }, { passive: true });
 
@@ -1029,30 +1083,19 @@ function renderGraph() {
         });
     }
 
-    const competencyAgentsByNode = new Map();
-    const authorityAgentsByNode = new Map();
-    const addMembershipsByNode = (target, memberships) => {
-        for (const [agentName, nodeIds] of memberships) {
-            for (const nodeId of nodeIds) {
-                if (!target.has(nodeId)) target.set(nodeId, []);
-                const members = target.get(nodeId);
-                if (!members.includes(agentName)) members.push(agentName);
-            }
-        }
-    };
-    addMembershipsByNode(competencyAgentsByNode, Object.entries(graph.Agents).map(([name, agent]) => [name, agent.Competency]));
-    addMembershipsByNode(authorityAgentsByNode, Object.entries(graph.Agents).map(([name, agent]) => [name, agent.Authority]));
+    const competencyAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
+        [nodeId, Array.isArray(node?.UserData?.Competency) ? node.UserData.Competency : []]
+    ));
+    const authorityAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
+        [nodeId, Array.isArray(node?.UserData?.Authority) ? node.UserData.Authority : []]
+    ));
     const activeAgentsByNode = editableRoleLayer === "competency"
         ? competencyAgentsByNode
         : editableRoleLayer === "authority" ? authorityAgentsByNode : new Map();
 
-    // Compound nodes have one parent, so the editable layer uses the first
-    // relationship as its visual parent; additional memberships stay in data.
-    const preferredAgents = editableRoleLayer ? preferredCompoundAgentByLayer[editableRoleLayer] : null;
-    const ownerByNode = new Map([...activeAgentsByNode.entries()].map(([nodeId, names]) => {
-        const preferred = preferredAgents?.get(nodeId);
-        return [nodeId, names.includes(preferred) ? preferred : names[0]];
-    }));
+    const ownerByNode = new Map([...activeAgentsByNode.entries()]
+        .filter(([, names]) => names.length)
+        .map(([nodeId, names]) => [nodeId, names[0]]));
 
     const allocatedIndexByAgent = new Map();
     let layerCountsByAgent = {};
@@ -1121,6 +1164,9 @@ function renderGraph() {
     const edges = graph.Edges.map((edge, index) => ({
         data: { id: `model-edge-${index}`, modelIndex: index, source: nodeIds.get(edge.Source), target: nodeIds.get(edge.Target), sourceModelId: edge.Source, targetModelId: edge.Target }
     }));
+    for (const [nodeId, node] of Object.entries(graph.Nodes)) {
+        edges.push(...getRoleMembershipEdges(nodeId, node, nodeIds.get(nodeId), agentIds));
+    }
 
     cy = cytoscape({
         container: elements.canvas, elements: { nodes, edges }, layout: { name: "preset", fit: false }, minZoom: 0.25, maxZoom: 2.5, selectionType: "additive",
@@ -1132,6 +1178,8 @@ function renderGraph() {
             { selector: "node.agent", style: { "background-color": "#edf3ec", "background-opacity": 0.78, "border-color": "#719c86", "border-style": "dashed", "border-width": 2, padding: 24, "text-valign": "top", "text-halign": "center", "font-size": 13, "font-weight": "bold", "text-margin-y": 9, "min-width": 150, "min-height": 90, shape: "round-rectangle" } },
             { selector: "node.agent.competency-agent", style: { "background-color": "#e9f1f8", "border-color": "#4c7e9a" } },
             { selector: "edge", style: { width: 1.5, "line-color": "#8da198", "target-arrow-color": "#8da198", "target-arrow-shape": "triangle", "curve-style": "bezier", "arrow-scale": 0.85 } },
+            { selector: "edge.competency-membership", style: { width: 2, "line-color": "#285d78", "line-style": "dashed", "target-arrow-shape": "none", "curve-style": "bezier", "z-index": 5 } },
+            { selector: "edge.authority-membership", style: { width: 2.5, "line-color": "#176b5a", "line-style": "dotted", "target-arrow-shape": "none", "curve-style": "bezier", "z-index": 6 } },
             { selector: "node:selected, edge:selected", style: { "border-color": "#c55636", "border-width": 3, "line-color": "#c55636" } },
             { selector: ".cdnd-drop-target", style: { "background-color": "#c7e5d1", "border-color": "#176b5a", "border-width": 4 } },
             { selector: '.dimmed', style: { 'opacity': 0.15 } },
@@ -1176,14 +1224,14 @@ function renderGraph() {
     // during drag, allocation changes, panning, zooming, and viewport resize.
     cy.on("position pan zoom resize", () => {
         scheduleFunctionGroupOverlayUpdate();
-        scheduleMultiAgentAssignmentOverlayUpdate();
+        scheduleRoleMismatchOverlayUpdate();
     });
     cy.on("drag", "node[modelId]", () => {
         scheduleFunctionGroupOverlayUpdate();
-        scheduleMultiAgentAssignmentOverlayUpdate();
+        scheduleRoleMismatchOverlayUpdate();
     });
     updateFunctionGroupOverlay();
-    updateMultiAgentAssignmentOverlay();
+    updateRoleMismatchOverlay();
 
     dragAndDrop = cy.compoundDragAndDrop({
         grabbedNode: (node) => editableRoleLayer && node.data("kind") === "work-function",
@@ -1206,7 +1254,7 @@ function renderGraph() {
         syncEditor();
         if (changed) {
             setStatus(`${editableRoleLayer === "competency" ? "Competency" : "Authority"} membership updated`);
-            scheduleMultiAgentAssignmentOverlayUpdate();
+            scheduleRoleMismatchOverlayUpdate();
         }
     };
     cy.nodes(".work-function").on("dragfree", updateAllocations);
@@ -1239,7 +1287,9 @@ function renderGraph() {
     cy.on('mouseover', 'node, edge', (event) => {
         const el = event.target;
         let text = "";
-        if (el.hasClass('highlight-betweenness')) text = "High Betweenness: A critical bridge or bottleneck. Many system paths must flow through this node.";
+        if (el.data('kind') === "role-membership") {
+            text = `${el.data('roleLayer') === "competency" ? "Competency" : "Authority"} membership: ${el.data('agentId')} ↔ ${el.data('modelId')}. Select and delete to remove this membership.`;
+        } else if (el.hasClass('highlight-betweenness')) text = "High Betweenness: A critical bridge or bottleneck. Many system paths must flow through this node.";
         else if (el.hasClass('highlight-interdependence')) text = "Cross-Agent Interdependence: Marks a critical coordination boundary where a shared resource relies on a handoff between two distinct agents.";
         else if (el.hasClass('highlight-cycle')) text = "Feedback Cycle: A continuous loop of functions and resources. Changes here can cascade through the loop.";
         
@@ -1277,7 +1327,9 @@ function syncRoleMembershipForDraggedNode(cyNode, sourceAgentName) {
         : null;
 
     let nextMembers = currentMembers;
-    if (droppedAgent) {
+    if (roleLayer === "authority") {
+        nextMembers = droppedAgent ? [droppedAgent] : [];
+    } else if (droppedAgent) {
         nextMembers = [droppedAgent, ...currentMembers.filter((name) => name !== droppedAgent)];
     } else if (sourceAgentName) {
         nextMembers = currentMembers.filter((name) => name !== sourceAgentName);
@@ -1285,16 +1337,7 @@ function syncRoleMembershipForDraggedNode(cyNode, sourceAgentName) {
     if (nextMembers.length === currentMembers.length &&
         nextMembers.every((name, index) => name === currentMembers[index])) return false;
 
-    for (const agent of Object.values(model.GraphData.Agents)) {
-        agent[fieldName] = agent[fieldName].filter((id) => id !== nodeId);
-    }
-    nextMembers.forEach((agentName) => {
-        const agent = model.GraphData.Agents[agentName];
-        if (agent && !agent[fieldName].includes(nodeId)) agent[fieldName].push(nodeId);
-    });
-
-    if (nextMembers.length) preferredCompoundAgentByLayer[roleLayer].set(nodeId, nextMembers[0]);
-    else preferredCompoundAgentByLayer[roleLayer].delete(nodeId);
+    modelNode.UserData[fieldName] = nextMembers;
 
     if (!droppedAgent && nextMembers.length) {
         const nextParent = cy.nodes().filter((node) =>
@@ -1308,7 +1351,56 @@ function syncRoleMembershipForDraggedNode(cyNode, sourceAgentName) {
     cyNode.data('competencyAgents', competencyAgents);
     cyNode.data('authorityAgents', authorityAgents);
     cyNode.data('assignedAgents', authorityAgents);
+    refreshRoleMembershipEdgesForNode(nodeId);
     return true;
+}
+
+function getRoleMembershipEdges(nodeId, node, nodeCyId, agentIds) {
+    if (!isWorkFunction(node)) return [];
+    const edges = [];
+    const authorityAgents = new Set(node.UserData.Authority || []);
+    for (const [roleLayer, property] of [["competency", "Competency"], ["authority", "Authority"]]) {
+        if (!visibleRoleLayers.has(roleLayer)) continue;
+        if (roleLayer === "authority" && editableRoleLayer !== "authority") continue;
+        const members = node.UserData[property] || [];
+        if (roleLayer === "authority" && members.length < 2) continue;
+        const primary = roleLayer === editableRoleLayer ? members[0] : null;
+        members.forEach((agentId, index) => {
+            if (agentId === primary) return;
+            if (roleLayer === "competency" &&
+                editableRoleLayer === "authority" &&
+                authorityAgents.has(agentId)) return;
+            const target = agentIds.get(agentId);
+            if (!target) return;
+            edges.push({
+                data: {
+                    id: `role-membership-${roleLayer}-${nodeCyId}-${index}`,
+                    source: nodeCyId,
+                    target,
+                    modelId: nodeId,
+                    agentId,
+                    roleLayer,
+                    kind: "role-membership"
+                },
+                classes: `${roleLayer}-membership`
+            });
+        });
+    }
+    return edges;
+}
+
+function refreshRoleMembershipEdgesForNode(nodeId) {
+    if (!cy) return;
+    const nodeCy = cy.nodes().filter((node) => node.data("modelId") === nodeId).first();
+    if (nodeCy.empty()) return;
+    cy.edges().filter((edge) =>
+        edge.data("kind") === "role-membership" && edge.data("modelId") === nodeId
+    ).remove();
+    const agentIds = new Map();
+    cy.nodes().filter((node) => node.data("kind") === "agent").forEach((agent) => {
+        agentIds.set(agent.data("agentName"), agent.id());
+    });
+    cy.add(getRoleMembershipEdges(nodeId, model.GraphData.Nodes[nodeId], nodeCy.id(), agentIds));
 }
 
 function reverseEdge(edgeIndex) {
@@ -1758,8 +1850,6 @@ function setModel(value, fileName = activeFileName) {
         loadPersistedLayout(fileName);
     }
     model = validateModel(value);
-    preferredCompoundAgentByLayer.competency.clear();
-    preferredCompoundAgentByLayer.authority.clear();
     activeFileName = fileName;
     refreshFunctionGroupOptions();
     renderGraph(); syncEditor();
@@ -1786,12 +1876,12 @@ function uniqueKey(base, keys) {
 
 function addNode() {
     const nodes = model.GraphData.Nodes; const id = uniqueKey("NewFunction", nodes);
-    nodes[id] = { Type: "DistributedWorkFunction", UserData: { FullName: id, Duration: 0, JSATLayer: "distributed-work" } };
+    nodes[id] = { Type: "DistributedWorkFunction", UserData: { FullName: id, Duration: 0, JSATLayer: "distributed-work", Competency: [], Authority: [] } };
     renderGraph(); syncEditor(); setStatus(`Added node "${id}"`);
 }
 function addAgent() {
     const agents = model.GraphData.Agents; const name = uniqueKey("NewAgent", agents);
-    agents[name] = { Authority: [], Competency: [] };
+    agents[name] = {};
     renderGraph(); syncEditor(); setStatus(`Added agent "${name}"`);
 }
 function addResource() {
@@ -1845,32 +1935,45 @@ function addEdge() {
 function deleteSelected() {
     const selected = cy.$(":selected");
     if (selected.length === 0) { setStatus("Select at least one graph element to delete.", "error"); return; }
-    const nodeIds = new Set(); const edgeIndexes = new Set(); const agentNames = new Set();
+    const nodeIds = new Set(); const edgeIndexes = new Set(); const agentIds = new Set(); const roleMemberships = [];
     selected.forEach((element) => {
         if (element.isEdge()) {
-            const index = Number(element.id().replace("model-edge-", ""));
-            if (Number.isInteger(index)) edgeIndexes.add(index);
-        } else if (element.data("kind") === "agent") agentNames.add(element.data("agentName"));
+            if (element.data("kind") === "role-membership") {
+                roleMemberships.push({
+                    nodeId: element.data("modelId"),
+                    agentId: element.data("agentId"),
+                    role: element.data("roleLayer") === "competency" ? "Competency" : "Authority"
+                });
+            } else {
+                const index = Number(element.id().replace("model-edge-", ""));
+                if (Number.isInteger(index)) edgeIndexes.add(index);
+            }
+        } else if (element.data("kind") === "agent") agentIds.add(element.data("agentName"));
         else if (element.data("modelId")) nodeIds.add(element.data("modelId"));
     });
-    for (const name of agentNames) delete model.GraphData.Agents[name];
-    for (const layer of Object.values(preferredCompoundAgentByLayer)) {
-        for (const [nodeId, agentName] of layer) {
-            if (agentNames.has(agentName)) layer.delete(nodeId);
+    for (const agentId of agentIds) delete model.GraphData.Agents[agentId];
+    for (const { nodeId, agentId, role } of roleMemberships) {
+        const node = model.GraphData.Nodes[nodeId];
+        if (node?.UserData && Array.isArray(node.UserData[role])) {
+            node.UserData[role] = node.UserData[role].filter((memberId) => memberId !== agentId);
         }
     }
     for (const id of nodeIds) {
         delete model.GraphData.Nodes[id];
-        preferredCompoundAgentByLayer.competency.delete(id);
-        preferredCompoundAgentByLayer.authority.delete(id);
         nodePositions.delete(id);
         competencyNodePositions.delete(id);
         layeredNodePositions.delete(id);
         layeredCompetencyNodePositions.delete(id);
     }
-    for (const agent of Object.values(model.GraphData.Agents)) {
-        agent.Authority = agent.Authority.filter((id) => !nodeIds.has(id));
-        agent.Competency = agent.Competency.filter((id) => !nodeIds.has(id));
+    if (agentIds.size) {
+        Object.values(model.GraphData.Nodes).forEach((node) => {
+            if (!node?.UserData || typeof node.UserData !== "object" || Array.isArray(node.UserData)) return;
+            for (const role of ["Competency", "Authority"]) {
+                if (Array.isArray(node.UserData[role])) {
+                    node.UserData[role] = node.UserData[role].filter((agentId) => !agentIds.has(agentId));
+                }
+            }
+        });
     }
     model.GraphData.Edges = model.GraphData.Edges.filter((edge, index) => !edgeIndexes.has(index) && !nodeIds.has(edge.Source) && !nodeIds.has(edge.Target));
     refreshFunctionGroupOptions();
@@ -2163,26 +2266,12 @@ if (elements.nodeContextForm) {
 
         if (isWorkFunction(node)) {
             const { capableAgents, assignedAgents } = readAgentRolesFromMenu();
-
-            // A function ID may appear in multiple Authority arrays.
-            Object.values(model.GraphData.Agents).forEach((agent) => {
-                agent.Authority = agent.Authority.filter((id) => id !== modelId);
-                agent.Competency = agent.Competency.filter((id) => id !== modelId);
-            });
-            capableAgents.forEach((agentName) => {
-                const agent = model.GraphData.Agents[agentName];
-                if (agent && !agent.Competency.includes(modelId)) agent.Competency.push(modelId);
-            });
-            assignedAgents.forEach((agentName) => {
-                const agent = model.GraphData.Agents[agentName];
-                if (agent && !agent.Authority.includes(modelId)) agent.Authority.push(modelId);
-            });
+            node.UserData.Competency = retainRoleMemberOrder(node.UserData.Competency, capableAgents);
+            node.UserData.Authority = retainRoleMemberOrder(node.UserData.Authority, assignedAgents);
         } else {
             // Resources are not directly allocated as work functions.
-            Object.values(model.GraphData.Agents).forEach((agent) => {
-                agent.Authority = agent.Authority.filter((id) => id !== modelId);
-                agent.Competency = agent.Competency.filter((id) => id !== modelId);
-            });
+            delete node.UserData.Authority;
+            delete node.UserData.Competency;
         }
 
         closeNodeContextMenu();

@@ -1,11 +1,18 @@
 {
+  "ModelFormatVersion": 2,
   "GraphData": {
     "Nodes": {
       "ExampleAction": {
         "Type": "DistributedWorkFunction",
         "UserData": {
           "FullName": "Example action",
-          "Duration": 1
+          "Duration": 1,
+          "Competency": [
+            "ExampleAgent"
+          ],
+          "Authority": [
+            "ExampleAgent"
+          ]
         }
       },
       "ExampleResource": {
@@ -26,14 +33,7 @@
       }
     ],
     "Agents": {
-      "ExampleAgent": {
-        "Authority": [
-          "ExampleAction"
-        ],
-        "Competency": [
-          "ExampleAction"
-        ]
-      }
+      "ExampleAgent": {}
     }
   }
 }

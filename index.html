@@ -266,24 +266,37 @@
         .function-group-swatch { width: 10px; height: 10px; border-radius: 3px; }
         .function-group-option-name { overflow: hidden; text-overflow: ellipsis; }
         .function-group-empty { margin: 9px 4px 3px; color: #72807a; font-size: 10px; line-height: 1.45; }
-        .role-layer-control { position: relative; }
-        .role-layer-control > summary {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            min-height: 36px;
-            padding: 0 12px;
+        #role-layer-control {
+            position: absolute;
+            z-index: 40;
+            top: 12px;
+            left: 12px;
+        }
+        #role-layer-control > summary {
+            display: grid;
+            place-items: center;
+            width: 42px;
+            min-height: 42px;
+            padding: 0;
             border: 1px solid #bdcbc2;
+            border-radius: 8px;
             background: #fbfcf9;
             color: #36554b;
             cursor: pointer;
-            font-size: 11px;
-            font-weight: 650;
             list-style: none;
-            white-space: nowrap;
+            box-shadow: 0 2px 8px rgba(22, 35, 30, .2);
         }
         .role-layer-control > summary::-webkit-details-marker { display: none; }
-        .role-layer-control > summary::after { content: "▾"; color: #72807a; }
+        #role-layer-control > summary::after { display: none; }
+        .layers-icon {
+            width: 23px;
+            height: 23px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.8;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
         .role-layer-control[open] > summary { border-color: #8fa99a; }
         .role-layer-control > summary:focus-visible { outline: 2px solid #9cc9b7; outline-offset: 2px; }
         .role-layer-menu {
@@ -291,8 +304,8 @@
             position: absolute;
             z-index: 210;
             top: calc(100% + 7px);
-            right: 0;
-            width: 250px;
+            left: 0;
+            width: min(250px, calc(100vw - 40px));
             padding: 10px;
             border: 1px solid #cbd6ce;
             border-radius: 8px;
@@ -414,32 +427,13 @@
             pointer-events: none;
             filter: drop-shadow(0 1px 2px rgba(32, 44, 42, .25));
         }
-        #multi-agent-assignment-overlay {
+        #role-mismatch-overlay {
             position: absolute;
             z-index: 30;
             inset: 0;
             overflow: hidden;
             pointer-events: none;
         }
-        .role-layer-badge {
-            position: absolute;
-            max-width: min(250px, calc(100% - 12px));
-            overflow: hidden;
-            padding: 3px 7px;
-            border: 1px solid #fbfcf9;
-            border-radius: 999px;
-            background: #285d78;
-            color: #fff;
-            box-shadow: 0 2px 7px rgba(32, 44, 42, .2);
-            font-size: 9px;
-            font-weight: 750;
-            line-height: 1.2;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            transform: translate(-100%, -50%);
-        }
-        .role-layer-badge.authority { background: #176b5a; }
-        .role-layer-badge.competency { background: #285d78; }
         .role-mismatch-badge {
             position: absolute;
             display: inline-grid;
@@ -459,7 +453,6 @@
         @media (max-width: 600px) {
             .group-by-function-control { flex: 1 1 auto; justify-content: space-between; }
             .function-group-options { right: 0; width: min(254px, calc(100vw - 40px)); }
-            .role-layer-menu { right: 0; width: min(250px, calc(100vw - 40px)); }
         }
     </style>
 
@@ -497,23 +490,6 @@
                 <button id="toggle-layers" class="button secondary" type="button">
                     JSAT Layered View: OFF
                 </button>
-
-                <details id="role-layer-control" class="role-layer-control">
-                    <summary>Agent layers</summary>
-                    <div class="role-layer-menu">
-                        <fieldset>
-                            <legend>Show layers</legend>
-                            <label><input id="show-competency-layer" type="checkbox"> Competency</label>
-                            <label><input id="show-authority-layer" type="checkbox" checked> Authority</label>
-                        </fieldset>
-                        <fieldset>
-                            <legend>Edit with drag and drop</legend>
-                            <label><input id="edit-competency-layer" name="editable-role-layer" type="radio" value="competency"> Competency</label>
-                            <label><input id="edit-authority-layer" name="editable-role-layer" type="radio" value="authority" checked> Authority</label>
-                        </fieldset>
-                        <p>Drop a function into an agent to add membership. Drag it out of its current compound to remove that membership.</p>
-                    </div>
-                </details>
 
                 <div class="group-by-function-control" aria-label="Group nodes by macrocognitive function type">
                     <span class="group-by-function-title">Group by function</span>
@@ -647,18 +623,40 @@
                 </div>
 
                 <div id="graph-stage">
+                    <details id="role-layer-control" class="role-layer-control">
+                        <summary aria-label="Agent layers" title="Agent layers">
+                            <svg class="layers-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="m12 3 9 5-9 5-9-5 9-5Z"></path>
+                                <path d="m3 12 9 5 9-5"></path>
+                                <path d="m3 16 9 5 9-5"></path>
+                            </svg>
+                        </summary>
+                        <div class="role-layer-menu">
+                            <fieldset>
+                                <legend>Show layers</legend>
+                                <label><input id="show-competency-layer" type="checkbox"> Competency</label>
+                                <label><input id="show-authority-layer" type="checkbox" checked> Authority</label>
+                            </fieldset>
+                            <fieldset>
+                                <legend>Edit with drag and drop</legend>
+                                <label><input id="edit-competency-layer" name="editable-role-layer" type="radio" value="competency"> Competency</label>
+                                <label><input id="edit-authority-layer" name="editable-role-layer" type="radio" value="authority" checked> Authority</label>
+                            </fieldset>
+                            <p>Competency links stay visible in either view. Competency view hides authority. Authority view shows additional authority links only when multiple assignments exist; dropping onto an agent replaces all authority assignments.</p>
+                        </div>
+                    </details>
                     <div id="graph" role="img"
                         aria-label="Interactive graph of the model"></div>
                     <div id="function-group-overlay" hidden aria-hidden="true"></div>
-                    <div id="multi-agent-assignment-overlay" aria-hidden="true"></div>
+                    <div id="role-mismatch-overlay" aria-hidden="true"></div>
                 </div>
 
                 <div class="legend">
                     <span><i class="legend-function"></i> Work function</span>
                     <span><i class="legend-resource"></i> Resource</span>
                     <span><i class="legend-agent"></i><span id="agent-layer-legend">Agent compound: Authority (editable)</span></span>
-                    <span><i class="legend-layer-badge legend-competency"></i> Competency membership badge</span>
-                    <span><i class="legend-layer-badge legend-authority"></i> Authority membership badge</span>
+                    <span><i class="legend-membership-link legend-competency"></i> Competency membership link</span>
+                    <span><i class="legend-membership-link legend-authority"></i> Additional authority (when multiple)</span>
                     <span><i class="legend-warning">!</i> Authority without competency</span>
                 </div>
 
@@ -952,7 +950,7 @@
 
     <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
-    <script src="app.js?v=20261210-agent-role-layers-v1"></script>
+    <script src="app.js?v=20261210-function-role-schema-v2"></script>
 
 </body>
 </html>

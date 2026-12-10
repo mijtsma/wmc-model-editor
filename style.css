@@ -315,19 +315,19 @@ h2 {
     background: #edf3ec !important;
 }
 
-.legend-layer-badge {
-    width: 16px !important;
-    height: 8px;
+.legend-membership-link {
+    width: 18px !important;
+    height: 0;
     border: 0 !important;
-    border-radius: 999px;
+    border-top: 2px dashed #285d78 !important;
 }
 
 .legend-competency {
-    background: #285d78 !important;
+    border-top: 2px dashed #285d78 !important;
 }
 
 .legend-authority {
-    background: #176b5a !important;
+    border-top: 2px dotted #176b5a !important;
 }
 
 .legend-warning {

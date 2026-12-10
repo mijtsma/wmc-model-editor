@@ -2,6 +2,7 @@
 """Serve the model editor and optionally run a configured local WMC simulation."""
 
 import argparse
+import copy
 import json
 import math
 import re
@@ -95,6 +96,9 @@ def load_simulation_config(config_path):
 def validate_model(value, config):
     if not isinstance(value, dict):
         raise ValueError("The JSON root must be an object.")
+    is_versioned = "ModelFormatVersion" in value
+    if is_versioned and value["ModelFormatVersion"] != 2:
+        raise ValueError(f'Unsupported ModelFormatVersion "{value["ModelFormatVersion"]}".')
     graph = value.get("GraphData")
     if not isinstance(graph, dict):
         raise ValueError("The JSON must contain a GraphData object.")
@@ -170,8 +174,57 @@ def validate_model(value, config):
                 f'WMC config does not define agent "{agent_name}". '
                 "Add it to the config's agents array to enable simulation."
             )
-        if not isinstance(agent, dict) or not isinstance(agent.get("Authority"), list):
+        if not isinstance(agent, dict):
+            raise ValueError(f'Agent registry entry "{agent_name}" must be an object.')
+        if is_versioned:
+            if agent:
+                raise ValueError(
+                    f'Agent registry entry "{agent_name}" must not contain properties.'
+                )
+        elif not isinstance(agent.get("Authority"), list):
             raise ValueError(f'Agent "{agent_name}" must have an Authority array.')
+
+    if is_versioned:
+        for node_id, node in nodes.items():
+            user_data = node["UserData"]
+            if "CapableAgents" in user_data:
+                raise ValueError(
+                    f'Node "{node_id}" uses legacy UserData.CapableAgents in a version 2 model.'
+                )
+            for role in ("Competency", "Authority"):
+                members = user_data.get(role, [])
+                if not isinstance(members, list):
+                    raise ValueError(
+                        f'Node "{node_id}" UserData.{role} must be an array of agent IDs.'
+                    )
+                if members and node["Type"] not in ACTION_TYPES:
+                    raise ValueError(
+                        f'Node "{node_id}" cannot have {role} memberships because it is not a function.'
+                    )
+                for agent_name in members:
+                    if not isinstance(agent_name, str) or agent_name not in agents:
+                        raise ValueError(
+                            f'Node "{node_id}" lists an unknown agent in UserData.{role}: '
+                            f'"{agent_name}".'
+                        )
+                if len(members) != len(set(members)):
+                    raise ValueError(f'Node "{node_id}" UserData.{role} contains duplicate agent IDs.')
+        wmc_model = copy.deepcopy(value)
+        wmc_graph = wmc_model["GraphData"]
+        wmc_agents = {
+            agent_name: {"Authority": [], "Competency": []}
+            for agent_name in wmc_graph["Agents"]
+        }
+        for node_id, node in wmc_graph["Nodes"].items():
+            user_data = node["UserData"]
+            for role in ("Authority", "Competency"):
+                for agent_name in user_data.pop(role, []):
+                    wmc_agents[agent_name][role].append(node_id)
+        wmc_graph["Agents"] = wmc_agents
+        wmc_model.pop("ModelFormatVersion")
+        return wmc_model
+
+    for agent_name, agent in agents.items():
         for action_id in agent["Authority"]:
             if (
                 not isinstance(action_id, str)
@@ -181,6 +234,7 @@ def validate_model(value, config):
                 raise ValueError(
                     f'Agent "{agent_name}" has an unsupported action in Authority: "{action_id}".'
                 )
+    return value
 
 
 def find_executable(config):
@@ -290,7 +344,7 @@ class RequestHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": f"Invalid JSON: {error}"})
             return
         try:
-            validate_model(model, self.simulation_config)
+            model = validate_model(model, self.simulation_config)
         except ValueError as error:
             self.send_json(400, {"error": str(error)})
             return
