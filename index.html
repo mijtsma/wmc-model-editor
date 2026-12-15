@@ -419,20 +419,31 @@
             position: relative;
             z-index: 1;
         }
+        /* Group fills and node rings sit behind Cytoscape so they never wash
+           out the labels rendered in the graph canvas. */
         #function-group-overlay {
+            position: absolute;
+            z-index: 0;
+            inset: 0;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        #function-group-overlay[hidden] { display: none !important; }
+        /* Keep the small group-name tags above the graph for readability. */
+        #function-group-label-overlay {
             position: absolute;
             z-index: 20;
             inset: 0;
             overflow: hidden;
             pointer-events: none;
         }
-        #function-group-overlay[hidden] { display: none !important; }
+        #function-group-label-overlay[hidden] { display: none !important; }
         .function-group-box {
             position: absolute;
             z-index: 1;
-            border: 2px dashed;
+            border: 1.5px dashed;
             border-radius: 13px;
-            box-shadow: inset 0 0 0 1px rgba(32, 44, 42, .06);
+            box-shadow: inset 0 0 0 1px rgba(32, 44, 42, .025);
             pointer-events: none;
             transition: left .045s linear, top .045s linear, width .045s linear, height .045s linear;
         }
@@ -456,10 +467,10 @@
         .function-node-type-highlight {
             position: absolute;
             z-index: 3;
-            border: 4px solid transparent;
+            border: 3px solid transparent;
             box-sizing: border-box;
             pointer-events: none;
-            filter: drop-shadow(0 1px 2px rgba(32, 44, 42, .25));
+            filter: drop-shadow(0 1px 1px rgba(32, 44, 42, .10));
         }
         #role-mismatch-overlay {
             position: absolute;
@@ -645,6 +656,7 @@
                     <div id="graph" role="img"
                         aria-label="Interactive graph of the model"></div>
                     <div id="function-group-overlay" hidden aria-hidden="true"></div>
+                    <div id="function-group-label-overlay" hidden aria-hidden="true"></div>
                     <div id="role-mismatch-overlay" aria-hidden="true"></div>
                 </div>
 
@@ -947,7 +959,7 @@
 
     <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
     <script src="https://unpkg.com/cytoscape-compound-drag-and-drop@1.1.0/cytoscape-compound-drag-and-drop.js"></script>
-    <script src="app.js?v=20261210-function-role-schema-v2"></script>
+    <script src="app.js?v=20261215-agent-flick-detach-v1"></script>
 
 </body>
 </html>

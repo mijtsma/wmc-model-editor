@@ -58,7 +58,9 @@ const elements = {
     groupByFunctionTypeOptions: document.querySelector("#group-by-function-type-options"),
     clearFunctionGrouping: document.querySelector("#group-by-function-off"),
     functionGroupOverlay: document.querySelector("#function-group-overlay"),
-    roleMismatchOverlay: document.querySelector("#role-mismatch-overlay")
+    functionGroupLabelOverlay: document.querySelector("#function-group-label-overlay"),
+    roleMismatchOverlay: document.querySelector("#role-mismatch-overlay"),
+    roleLayerControl: document.querySelector("#role-layer-control")
 };
 
 const modelUrl = "./example-model.json";
@@ -74,13 +76,11 @@ let currentNodeForMenu = null;
 let selectedNodeTypesInMenu = new Set();
 let selectedFunctionTypes = new Set();
 
-// Keep each graph view and editable role layer's node positions independent.
-let nodePositions = new Map(); // Standard view positions with Authority compounds
-let competencyNodePositions = new Map();
-let layeredNodePositions = new Map(); // JSAT view positions with Authority compounds
-let layeredCompetencyNodePositions = new Map();
+// Keep exactly one node-position map for each graph view. Authority and
+// Competency are editable role layers within a view, not separate layouts.
+let nodePositions = new Map(); // Standard view positions
+let layeredNodePositions = new Map(); // JSAT Layered view positions
 let renderedLayeredView = false;
-let renderedRoleLayer = "authority";
 const savedGraphViewports = { standard: null, layered: null };
 const hasRenderedView = { standard: false, layered: false };
 let isLayeredView = false;
@@ -98,9 +98,13 @@ const JSAT_LAYER_DEFINITIONS = [
 ];
 const JSAT_LAYER_BY_KEY = new Map(JSAT_LAYER_DEFINITIONS.map((layer) => [layer.key, layer]));
 
-// Layout is stored separately from model data and is keyed by the loaded model
-// filename. Each model node has an independent coordinate in each view.
+// Browser-local layout remains a fallback for older models. The model JSON is
+// now the source of truth and stores exactly two coordinates per node.
 function layoutStorageKey(fileName = activeFileName) {
+    return `jsat-node-layout-v3:${String(fileName || "untitled")}`;
+}
+
+function legacyLayoutStorageKey(fileName = activeFileName) {
     return `jsat-node-layout-v2:${String(fileName || "untitled")}`;
 }
 
@@ -110,10 +114,61 @@ function serializePositionMap(positionMap) {
     ).map(([id, p]) => [id, { x: p.x, y: p.y }]));
 }
 
-function getPositionMap(viewKey, roleLayer = editableRoleLayer || "authority") {
-    if (roleLayer === "competency") {
-        return viewKey === "layered" ? layeredCompetencyNodePositions : competencyNodePositions;
+const POSITION_VIEW_NAMES = { standard: "Standard", layered: "Layered" };
+
+function validNodePosition(position) {
+    return position && typeof position === "object" &&
+        Number.isFinite(position.x) && Number.isFinite(position.y);
+}
+
+// Read both the current two-position format and the previous nested format.
+// In legacy files, prefer the Authority coordinate, falling back to
+// Competency when Authority was never saved for that view.
+function getEmbeddedViewPosition(saved, viewName) {
+    const candidate = saved?.[viewName];
+    if (validNodePosition(candidate)) return candidate;
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    if (validNodePosition(candidate.Authority)) return candidate.Authority;
+    if (validNodePosition(candidate.Competency)) return candidate.Competency;
+    return null;
+}
+
+// Import coordinates embedded in each node's UserData. These take precedence
+// over browser-local layouts so a shared JSON file opens in the author's layout.
+function hydrateNodePositionsFromModel() {
+    if (!model?.GraphData?.Nodes) return;
+    for (const [nodeId, node] of Object.entries(model.GraphData.Nodes)) {
+        const saved = node?.UserData?.Position;
+        if (!saved || typeof saved !== "object" || Array.isArray(saved)) continue;
+        for (const [viewKey, viewName] of Object.entries(POSITION_VIEW_NAMES)) {
+            const position = getEmbeddedViewPosition(saved, viewName);
+            if (validNodePosition(position)) {
+                getPositionMap(viewKey).set(nodeId, { x: position.x, y: position.y });
+            }
+        }
     }
+}
+
+// Persist exactly one coordinate pair for each of the two graph views.
+function persistNodePositionsToModel() {
+    if (!model?.GraphData?.Nodes) return;
+    for (const [nodeId, node] of Object.entries(model.GraphData.Nodes)) {
+        const positionData = {};
+        for (const [viewKey, viewName] of Object.entries(POSITION_VIEW_NAMES)) {
+            const position = getPositionMap(viewKey).get(nodeId);
+            if (!validNodePosition(position)) continue;
+            positionData[viewName] = { x: position.x, y: position.y };
+        }
+
+        if (!node.UserData || typeof node.UserData !== "object" || Array.isArray(node.UserData)) {
+            node.UserData = {};
+        }
+        if (Object.keys(positionData).length) node.UserData.Position = positionData;
+        else delete node.UserData.Position;
+    }
+}
+
+function getPositionMap(viewKey) {
     return viewKey === "layered" ? layeredNodePositions : nodePositions;
 }
 
@@ -122,12 +177,10 @@ function persistLayout() {
     const payload = {
         standard: {
             nodes: serializePositionMap(nodePositions),
-            competencyNodes: serializePositionMap(competencyNodePositions),
             viewport: savedGraphViewports.standard
         },
         layered: {
             nodes: serializePositionMap(layeredNodePositions),
-            competencyNodes: serializePositionMap(layeredCompetencyNodePositions),
             viewport: savedGraphViewports.layered
         }
     };
@@ -141,29 +194,31 @@ function persistLayout() {
 
 function loadPersistedLayout(fileName) {
     nodePositions = new Map();
-    competencyNodePositions = new Map();
     layeredNodePositions = new Map();
-    layeredCompetencyNodePositions = new Map();
     savedGraphViewports.standard = null;
     savedGraphViewports.layered = null;
     hasRenderedView.standard = false;
     hasRenderedView.layered = false;
 
     try {
-        const raw = localStorage.getItem(layoutStorageKey(fileName));
+        // Prefer the v3 two-view layout, but migrate older v2 local layouts.
+        const raw = localStorage.getItem(layoutStorageKey(fileName)) ??
+            localStorage.getItem(legacyLayoutStorageKey(fileName));
         if (!raw) return;
         const saved = JSON.parse(raw);
-        const loadMap = (target, source) => {
+        const loadMap = (target, source, onlyMissing = false) => {
             for (const [id, p] of Object.entries(source || {})) {
-                if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+                if ((!onlyMissing || !target.has(id)) && p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
                     target.set(id, { x: p.x, y: p.y });
                 }
             }
         };
         loadMap(nodePositions, saved.standard?.nodes);
-        loadMap(competencyNodePositions, saved.standard?.competencyNodes);
+        // Legacy v2 had separate role-layer maps; collapse them to one
+        // Standard coordinate, preferring Authority where both are present.
+        loadMap(nodePositions, saved.standard?.competencyNodes, true);
         loadMap(layeredNodePositions, saved.layered?.nodes);
-        loadMap(layeredCompetencyNodePositions, saved.layered?.competencyNodes);
+        loadMap(layeredNodePositions, saved.layered?.competencyNodes, true);
         const validViewport = (v) => v && v.pan && Number.isFinite(v.pan.x) &&
             Number.isFinite(v.pan.y) && Number.isFinite(v.zoom) && v.zoom > 0;
         if (validViewport(saved.standard?.viewport)) {
@@ -176,6 +231,7 @@ function loadPersistedLayout(fileName) {
         console.warn("JSAT layout could not be loaded from browser storage:", error);
     }
 }
+
 let isTutorialMode = true;
 
 // Tutorial state variables
@@ -423,7 +479,7 @@ function captureCurrentGraphViewState() {
     // renderedLayeredView describes the graph that currently exists in Cytoscape.
     // This matters when renderGraph() is called immediately after switching views.
     const viewKey = renderedLayeredView ? "layered" : "standard";
-    const positionMap = getPositionMap(viewKey, renderedRoleLayer);
+    const positionMap = getPositionMap(viewKey);
 
     // Avoid selector ambiguity: only persist actual model nodes, not agents,
     // layer backgrounds, or invisible placeholders.
@@ -441,7 +497,9 @@ function captureCurrentGraphViewState() {
         pan: { x: cy.pan("x"), y: cy.pan("y") },
         zoom: cy.zoom()
     };
+    persistNodePositionsToModel();
     persistLayout();
+    syncEditor();
 }
 
 function closeNodeContextMenu() {
@@ -870,16 +928,32 @@ function scheduleFunctionGroupOverlayUpdate() {
 
 function updateFunctionGroupOverlay() {
     const overlay = elements.functionGroupOverlay;
-    if (!overlay || !cy || !elements.graphStage || !elements.canvas || selectedFunctionTypes.size === 0) {
+    const labelOverlay = elements.functionGroupLabelOverlay;
+    const clearOverlays = () => {
         if (overlay) {
             overlay.replaceChildren();
             overlay.hidden = true;
         }
+        if (labelOverlay) {
+            labelOverlay.replaceChildren();
+            labelOverlay.hidden = true;
+        }
+    };
+
+    if (!overlay || !labelOverlay || !cy || !elements.graphStage || !elements.canvas || selectedFunctionTypes.size === 0) {
+        clearOverlays();
         return;
     }
 
     overlay.replaceChildren();
+    labelOverlay.replaceChildren();
+    if (cy.nodes("[modelId]").length > 900) {
+        overlay.hidden = true;
+        labelOverlay.hidden = true;
+        return;
+    }
     overlay.hidden = false;
+    labelOverlay.hidden = false;
 
     const selectedTypes = [...selectedFunctionTypes].sort((a, b) =>
         a.localeCompare(b, undefined, { sensitivity: "base" })
@@ -893,7 +967,8 @@ function updateFunctionGroupOverlay() {
     const graphNodes = cy.nodes("[modelId]");
     const membershipByNode = new Map();
 
-    // Draw one separately colored enclosure for every selected macrocognitive type.
+    // Draw the softly tinted group enclosures behind the graph canvas, while
+    // placing their name tags in a separate layer above it.
     selectedTypes.forEach((type, groupIndex) => {
         const matchingNodes = graphNodes.filter((node) => {
             if (node.data("kind") !== "work-function") return false;
@@ -902,9 +977,8 @@ function updateFunctionGroupOverlay() {
                 String(candidate).toLocaleLowerCase() === type.toLocaleLowerCase()
             );
             if (matches) {
-                // If this node belongs to any selected grouping, keep every
-                // one of its types in the highlight so a multi-type node still
-                // displays all of its colored segments even when only one box is active.
+                // If a node belongs to any selected grouping, retain all its
+                // macro types so multi-type nodes receive a segmented ring.
                 const previous = membershipByNode.get(node.id()) || new Set();
                 types.forEach((candidateType) => previous.add(candidateType));
                 membershipByNode.set(node.id(), previous);
@@ -913,7 +987,11 @@ function updateFunctionGroupOverlay() {
         });
         if (matchingNodes.length === 0) return;
 
-        const boxes = matchingNodes.map((node) => node.renderedBoundingBox());
+        const boxes = matchingNodes.map((node) => node.renderedBoundingBox({
+            includeLabels: false,
+            includeOverlays: false,
+            includeUnderlays: false
+        }));
         const minX = Math.min(...boxes.map((box) => box.x1));
         const minY = Math.min(...boxes.map((box) => box.y1));
         const maxX = Math.max(...boxes.map((box) => box.x2));
@@ -939,29 +1017,33 @@ function updateFunctionGroupOverlay() {
         box.style.top = `${graphOriginY + top}px`;
         box.style.width = `${Math.max(24, right - left)}px`;
         box.style.height = `${Math.max(24, bottom - top)}px`;
-        box.style.borderColor = color;
-        box.style.backgroundColor = hexToRgba(color, 0.045);
+        box.style.borderColor = hexToRgba(color, 0.58);
+        box.style.backgroundColor = hexToRgba(color, 0.022);
         box.style.setProperty("--function-group-color", color);
-        box.style.setProperty("--function-group-label-offset", `${groupIndex * 15}px`);
+        overlay.appendChild(box);
 
         const label = document.createElement("span");
         label.className = "function-group-label";
         label.textContent = type;
-        label.style.borderColor = color;
+        label.style.left = `${graphOriginX + left + 12}px`;
+        label.style.top = `${graphOriginY + top + 8 + (groupIndex * 16)}px`;
+        label.style.borderColor = hexToRgba(color, 0.70);
         label.style.color = color;
-        label.style.top = `${8 + (groupIndex * 16)}px`;
-        box.appendChild(label);
-        overlay.appendChild(box);
+        labelOverlay.appendChild(label);
     });
 
-    // Draw a segmented colored ring around every visible function node. A node
-    // with multiple selected types gets one equal arc per matching type.
+    // Put subtle segmented rings just outside node bodies. Because the ring
+    // layer is behind Cytoscape, the node fill and its label remain in front.
     graphNodes.forEach((node) => {
         if (node.data("kind") !== "work-function") return;
         const matchingTypes = [...(membershipByNode.get(node.id()) || new Set())];
         if (matchingTypes.length === 0) return;
 
-        const bounds = node.renderedBoundingBox();
+        const bounds = node.renderedBoundingBox({
+            includeLabels: false,
+            includeOverlays: false,
+            includeUnderlays: false
+        });
         if (bounds.x2 < 0 || bounds.y2 < 0 || bounds.x1 > graphWidth || bounds.y1 > graphHeight) return;
 
         const colors = matchingTypes.map((type) => getFunctionTypeColor(type));
@@ -971,17 +1053,24 @@ function updateFunctionGroupOverlay() {
         colors.forEach((color, index) => {
             const start = index * arcSize;
             const end = (index + 1) * arcSize;
-            stops.push(`${color} ${start}deg ${Math.max(start, end - separator)}deg`);
-            if (index < colors.length - 1) stops.push(`#fbfcf9 ${Math.max(start, end - separator)}deg ${end}deg`);
+            stops.push(`${hexToRgba(color, 0.62)} ${start}deg ${Math.max(start, end - separator)}deg`);
+            if (index < colors.length - 1) {
+                stops.push(`rgba(251, 252, 249, 0.72) ${Math.max(start, end - separator)}deg ${end}deg`);
+            }
         });
 
+        const ringPadding = 6;
+        const ringLeft = Math.max(0, bounds.x1 - ringPadding);
+        const ringTop = Math.max(0, bounds.y1 - ringPadding);
+        const ringRight = Math.min(graphWidth, bounds.x2 + ringPadding);
+        const ringBottom = Math.min(graphHeight, bounds.y2 + ringPadding);
         const highlight = document.createElement("div");
         highlight.className = "function-node-type-highlight";
-        highlight.style.left = `${graphOriginX + Math.max(0, bounds.x1 - 3)}px`;
-        highlight.style.top = `${graphOriginY + Math.max(0, bounds.y1 - 3)}px`;
-        highlight.style.width = `${Math.max(8, Math.min(graphWidth, bounds.x2 + 3) - Math.max(0, bounds.x1 - 3))}px`;
-        highlight.style.height = `${Math.max(8, Math.min(graphHeight, bounds.y2 + 3) - Math.max(0, bounds.y1 - 3))}px`;
-        highlight.style.borderRadius = node.data("kind") === "resource" ? "50%" : "9px";
+        highlight.style.left = `${graphOriginX + ringLeft}px`;
+        highlight.style.top = `${graphOriginY + ringTop}px`;
+        highlight.style.width = `${Math.max(8, ringRight - ringLeft)}px`;
+        highlight.style.height = `${Math.max(8, ringBottom - ringTop)}px`;
+        highlight.style.borderRadius = node.data("kind") === "resource" ? "50%" : "10px";
         highlight.style.background = `linear-gradient(transparent, transparent) padding-box, conic-gradient(${stops.join(",")}) border-box`;
         highlight.title = matchingTypes.join(" · ");
         highlight.setAttribute("aria-label", `Macrocognitive function types: ${matchingTypes.join(", ")}`);
@@ -1003,6 +1092,7 @@ function updateRoleMismatchOverlay() {
     if (!layer) return;
     layer.replaceChildren();
     if (editableRoleLayer !== "authority" || !cy || !elements.graphStage || !elements.canvas) return;
+    if (cy.nodes("[modelId]").length > 900) return;
 
     const stageRect = elements.graphStage.getBoundingClientRect();
     const graphRect = elements.canvas.getBoundingClientRect();
@@ -1052,7 +1142,7 @@ function renderGraph() {
     }
 
     const viewKey = isLayeredView ? "layered" : "standard";
-    const activePositionMap = getPositionMap(viewKey, editableRoleLayer || "authority");
+    const activePositionMap = getPositionMap(viewKey);
     const activeViewport = savedGraphViewports[viewKey];
     const shouldFitInitialView = !hasRenderedView[viewKey] && !activeViewport;
     const graph = model.GraphData;
@@ -1062,6 +1152,24 @@ function renderGraph() {
 
     const coordResources = getCoordinationResourceIds();
 
+    // Work out compound-node ownership before creating agent nodes. A saved
+    // layout can put an agent's functions anywhere on the canvas, so an
+    // invisible placeholder at the old default x/y would become a stray child
+    // and stretch the compound box across the empty space between them.
+    const competencyAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
+        [nodeId, Array.isArray(node?.UserData?.Competency) ? node.UserData.Competency : []]
+    ));
+    const authorityAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
+        [nodeId, Array.isArray(node?.UserData?.Authority) ? node.UserData.Authority : []]
+    ));
+    const activeAgentsByNode = editableRoleLayer === "competency"
+        ? competencyAgentsByNode
+        : editableRoleLayer === "authority" ? authorityAgentsByNode : new Map();
+    const ownerByNode = new Map([...activeAgentsByNode.entries()]
+        .filter(([, names]) => names.length)
+        .map(([nodeId, names]) => [nodeId, names[0]]));
+    const agentsWithChildren = new Set(ownerByNode.values());
+
     const agentXOffsets = new Map();
     let currentX = 150;
     if (editableRoleLayer) {
@@ -1069,7 +1177,12 @@ function renderGraph() {
             agentXOffsets.set(agentName, currentX);
             const layerClass = editableRoleLayer === "competency" ? "competency-agent" : "authority-agent";
             nodes.push({ data: { id: agentIds.get(agentName), agentName, label: agentName, kind: "agent" }, classes: `agent ${layerClass}` });
-            nodes.push({ data: { id: `agent-placeholder-${agentIds.get(agentName)}`, parent: agentIds.get(agentName), kind: "placeholder" }, position: { x: currentX, y: 100 }, classes: "placeholder" });
+            // Empty agents still need an invisible child so Cytoscape can draw
+            // their compound box. Populated agents must be sized exclusively
+            // from their real function nodes, never from a fixed-position child.
+            if (!agentsWithChildren.has(agentName)) {
+                nodes.push({ data: { id: `agent-placeholder-${agentIds.get(agentName)}`, parent: agentIds.get(agentName), kind: "placeholder" }, position: { x: currentX, y: 100 }, classes: "placeholder" });
+            }
             currentX += 320;
         }
     }
@@ -1082,20 +1195,6 @@ function renderGraph() {
             nodes.push({ data: { id: `jsat-layer-${i}`, label: name, kind: "layer-bg", bgWidth: bgWidth }, position: { x: bgX, y: 100 + (i * 160) }, classes: "layer-bg", selectable: false, grabbable: false });
         });
     }
-
-    const competencyAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
-        [nodeId, Array.isArray(node?.UserData?.Competency) ? node.UserData.Competency : []]
-    ));
-    const authorityAgentsByNode = new Map(Object.entries(graph.Nodes).map(([nodeId, node]) =>
-        [nodeId, Array.isArray(node?.UserData?.Authority) ? node.UserData.Authority : []]
-    ));
-    const activeAgentsByNode = editableRoleLayer === "competency"
-        ? competencyAgentsByNode
-        : editableRoleLayer === "authority" ? authorityAgentsByNode : new Map();
-
-    const ownerByNode = new Map([...activeAgentsByNode.entries()]
-        .filter(([, names]) => names.length)
-        .map(([nodeId, names]) => [nodeId, names[0]]));
 
     const allocatedIndexByAgent = new Map();
     let layerCountsByAgent = {};
@@ -1168,18 +1267,32 @@ function renderGraph() {
         edges.push(...getRoleMembershipEdges(nodeId, node, nodeIds.get(nodeId), agentIds));
     }
 
+    const graphElementCount = nodes.length + edges.length;
+    const isLargeGraph = graphElementCount >= 750;
+    const isVeryLargeGraph = graphElementCount >= 2000;
+
     cy = cytoscape({
-        container: elements.canvas, elements: { nodes, edges }, layout: { name: "preset", fit: false }, minZoom: 0.25, maxZoom: 2.5, selectionType: "additive",
+        container: elements.canvas,
+        elements: { nodes, edges },
+        layout: { name: "preset", fit: false },
+        minZoom: 0.15,
+        maxZoom: 2.5,
+        selectionType: "additive",
+        hideEdgesOnViewport: isLargeGraph,
+        hideLabelsOnViewport: isLargeGraph,
+        textureOnViewport: isVeryLargeGraph,
+        pixelRatio: isLargeGraph ? 1 : undefined,
+        motionBlur: false,
         style: [
-            { selector: "node", style: { "background-color": "#dce9e1", "border-color": "#8fa99a", "border-width": 1, color: "#20322c", label: "data(label)", "font-size": 11, "text-wrap": "wrap", "text-max-width": 120, "text-valign": "center", "text-halign": "center", width: 98, height: 42, "text-outline-color": "#f9fbf8", "text-outline-width": 1 } },
+            { selector: "node", style: { "background-color": "#dce9e1", "border-color": "#8fa99a", "border-width": 1, color: "#20322c", label: "data(label)", "font-size": 11, "min-zoomed-font-size": isLargeGraph ? 7 : 9, "text-wrap": "wrap", "text-max-width": 120, "text-valign": "center", "text-halign": "center", width: 98, height: 42, "text-outline-color": "#f9fbf8", "text-outline-width": 1 } },
             { selector: "node.work-function", style: { "background-color": "#f7e3d6", "border-color": "#bd6b49", shape: "round-rectangle" } },
             { selector: "node.resource", style: { shape: "ellipse" } },
             { selector: "node.placeholder", style: { width: 1, height: 1, opacity: 0, "background-opacity": 0, "border-opacity": 0, label: "" } },
             { selector: "node.agent", style: { "background-color": "#edf3ec", "background-opacity": 0.78, "border-color": "#719c86", "border-style": "dashed", "border-width": 2, padding: 24, "text-valign": "top", "text-halign": "center", "font-size": 13, "font-weight": "bold", "text-margin-y": 9, "min-width": 150, "min-height": 90, shape: "round-rectangle" } },
             { selector: "node.agent.competency-agent", style: { "background-color": "#e9f1f8", "border-color": "#4c7e9a" } },
-            { selector: "edge", style: { width: 1.5, "line-color": "#8da198", "target-arrow-color": "#8da198", "target-arrow-shape": "triangle", "curve-style": "bezier", "arrow-scale": 0.85 } },
-            { selector: "edge.competency-membership", style: { width: 2, "line-color": "#285d78", "line-style": "dashed", "target-arrow-shape": "none", "curve-style": "bezier", "z-index": 5 } },
-            { selector: "edge.authority-membership", style: { width: 2.5, "line-color": "#176b5a", "line-style": "dotted", "target-arrow-shape": "none", "curve-style": "bezier", "z-index": 6 } },
+            { selector: "edge", style: { width: 1.5, "line-color": "#8da198", "target-arrow-color": "#8da198", "target-arrow-shape": "triangle", "curve-style": isLargeGraph ? "straight" : "bezier", "arrow-scale": 0.85 } },
+            { selector: "edge.competency-membership", style: { width: 2, "line-color": "#285d78", "line-style": "dashed", "target-arrow-shape": "none", "curve-style": isLargeGraph ? "straight" : "bezier", "z-index": 5 } },
+            { selector: "edge.authority-membership", style: { width: 2.5, "line-color": "#176b5a", "line-style": "dotted", "target-arrow-shape": "none", "curve-style": isLargeGraph ? "straight" : "bezier", "z-index": 6 } },
             { selector: "node:selected, edge:selected", style: { "border-color": "#c55636", "border-width": 3, "line-color": "#c55636" } },
             { selector: ".cdnd-drop-target", style: { "background-color": "#c7e5d1", "border-color": "#176b5a", "border-width": 4 } },
             { selector: '.dimmed', style: { 'opacity': 0.15 } },
@@ -1203,7 +1316,6 @@ function renderGraph() {
         zoom: cy.zoom()
     };
     renderedLayeredView = isLayeredView;
-    renderedRoleLayer = editableRoleLayer || "authority";
     captureCurrentGraphViewState();
 
     // One right-click path only: model nodes open the HTML editor; all other
@@ -1233,24 +1345,83 @@ function renderGraph() {
     updateFunctionGroupOverlay();
     updateRoleMismatchOverlay();
 
+    // The extension's default outThreshold is a fixed geometric distance from
+    // the compound boundary. That prevents a user from freely repositioning a
+    // function while it remains assigned to an agent. Keep its drop-into-agent
+    // behavior, but suppress distance-based removal; removal is handled below
+    // as an intentional high-velocity flick gesture instead.
     dragAndDrop = cy.compoundDragAndDrop({
         grabbedNode: (node) => editableRoleLayer && node.data("kind") === "work-function",
         dropTarget: (node) => editableRoleLayer && node.data("kind") === "agent",
-        dropSibling: () => false
+        dropSibling: () => false,
+        outThreshold: 1000000
     });
     cy.nodes(".placeholder").ungrabify().unselectify();
 
+    // A quick flick removes a function from its current agent. Velocity is
+    // measured in screen pixels so the gesture feels consistent at any zoom.
+    // 1.15 px/ms is about 69 px in 60 ms: distinctly faster than an ordinary
+    // deliberate repositioning drag. The 90 ms window smooths event jitter.
+    const FLICK_DETACH_SPEED_PX_PER_MS = 1.15;
+    const FLICK_SAMPLE_WINDOW_MS = 90;
+    const FLICK_MIN_SAMPLE_MS = 45;
     const draggedFromAgent = new Map();
+    const dragPointerSamples = new Map();
+    const detachedByFlick = new Set();
+
+    const getClientPointer = (event) => {
+        const original = event?.originalEvent;
+        const pointer = original?.touches?.[0] || original?.changedTouches?.[0] || original;
+        if (!pointer || !Number.isFinite(pointer.clientX) || !Number.isFinite(pointer.clientY)) return null;
+        return { x: pointer.clientX, y: pointer.clientY, time: performance.now() };
+    };
+
     cy.nodes(".work-function").on("grab", (event) => {
         const node = event.target;
         const parent = node.parent();
-        draggedFromAgent.set(node.id(), parent.length ? parent.data("agentName") : null);
+        const sourceAgent = parent.length ? parent.data("agentName") : null;
+        draggedFromAgent.set(node.id(), sourceAgent);
+        detachedByFlick.delete(node.id());
+        const pointer = getClientPointer(event);
+        dragPointerSamples.set(node.id(), pointer ? [pointer] : []);
+    });
+
+    cy.nodes(".work-function").on("drag", (event) => {
+        const node = event.target;
+        const sourceAgent = draggedFromAgent.get(node.id());
+        if (!sourceAgent || detachedByFlick.has(node.id())) return;
+
+        const current = getClientPointer(event);
+        if (!current) return;
+
+        const samples = dragPointerSamples.get(node.id()) || [];
+        samples.push(current);
+        while (samples.length > 2 && current.time - samples[1].time > FLICK_SAMPLE_WINDOW_MS) {
+            samples.shift();
+        }
+        dragPointerSamples.set(node.id(), samples);
+
+        const first = samples[0];
+        const elapsed = current.time - first.time;
+        if (elapsed < FLICK_MIN_SAMPLE_MS) return;
+
+        const distance = Math.hypot(current.x - first.x, current.y - first.y);
+        const speed = distance / elapsed;
+        if (speed >= FLICK_DETACH_SPEED_PX_PER_MS) {
+            // Reparent immediately so the node can continue moving freely.
+            // The normal dragfree allocation handler then removes the source
+            // agent from UserData.Authority / UserData.Competency.
+            node.move({ parent: null });
+            detachedByFlick.add(node.id());
+        }
     });
 
     const updateAllocations = (event) => {
         const node = event?.target;
         const changed = syncRoleMembershipForDraggedNode(node, draggedFromAgent.get(node?.id()));
         draggedFromAgent.delete(node?.id());
+        dragPointerSamples.delete(node?.id());
+        detachedByFlick.delete(node?.id());
         syncEditor();
         if (changed) {
             setStatus(`${editableRoleLayer === "competency" ? "Competency" : "Authority"} membership updated`);
@@ -1283,6 +1454,10 @@ function renderGraph() {
     });
 
     cy.on("tap", "node", refreshSelection);
+    cy.on("dbltap", "node.agent", (event) => {
+        event.originalEvent?.preventDefault?.();
+        renameAgent(event.target.data("agentName"));
+    });
     
     cy.on('mouseover', 'node, edge', (event) => {
         const el = event.target;
@@ -1763,51 +1938,77 @@ function analyzeInterdependence() {
 function analyzeCycles() {
     if (!cy) return;
     clearAnalysis();
-    
     const modelElements = cy.elements("[kind != 'agent'][kind != 'placeholder'][kind != 'layer-bg']");
     const nodes = modelElements.nodes().toArray();
     const simpleCycles = [];
-    
-    nodes.forEach(startNode => {
+    // Simple-cycle enumeration is exponential in dense graphs. Bound search
+    // work and result size so optional analysis cannot freeze the browser.
+    const MAX_CYCLES = 250, MAX_SEARCH_STEPS = 50000, MAX_CYCLE_DEPTH = 80;
+    let searchSteps = 0, truncated = false;
+
+    for (const startNode of nodes) {
+        if (truncated) break;
         const stack = [{ node: startNode, nodePath: [startNode], edgePath: [] }];
-        while(stack.length > 0) {
+        while (stack.length) {
+            if (++searchSteps > MAX_SEARCH_STEPS || simpleCycles.length >= MAX_CYCLES) {
+                truncated = true;
+                break;
+            }
             const current = stack.pop();
-            const outEdges = current.node.outgoers('edge').intersection(modelElements);
-            outEdges.forEach(edge => {
+            if (current.nodePath.length >= MAX_CYCLE_DEPTH) {
+                truncated = true;
+                continue;
+            }
+            current.node.outgoers("edge").intersection(modelElements).forEach((edge) => {
+                if (simpleCycles.length >= MAX_CYCLES) {
+                    truncated = true;
+                    return;
+                }
                 const target = edge.target();
                 if (target.id() === startNode.id()) {
                     simpleCycles.push({ nodes: current.nodePath, edges: [...current.edgePath, edge] });
-                } else if (target.id() > startNode.id()) {
-                    if (!current.nodePath.some(n => n.id() === target.id())) {
-                        stack.push({ node: target, nodePath: [...current.nodePath, target], edgePath: [...current.edgePath, edge] });
-                    }
+                } else if (target.id() > startNode.id() &&
+                    !current.nodePath.some((node) => node.id() === target.id())) {
+                    stack.push({ node: target, nodePath: [...current.nodePath, target],
+                        edgePath: [...current.edgePath, edge] });
                 }
             });
+            if (truncated) break;
         }
-    });
+    }
 
-    if (simpleCycles.length === 0) { setStatus("No functional cycles or feedback loops found."); return; }
-
+    if (!simpleCycles.length) {
+        setStatus(truncated
+            ? "Cycle search reached its safety limit before finding a cycle. Simplify the graph or inspect smaller sections."
+            : "No functional cycles or feedback loops found.");
+        return;
+    }
     const colors = ["#c95e43", "#176b5a", "#b18a37", "#53625c", "#bd6b49", "#8fa99a", "#a34730"];
     let allCycleElements = cy.collection();
-    
     simpleCycles.sort((a, b) => a.nodes.length - b.nodes.length);
     simpleCycles.forEach((cycle, index) => {
         const color = colors[index % colors.length];
-        const cycleCollection = cy.collection(cycle.nodes).union(cy.collection(cycle.edges));
-        cycleCollection.addClass('highlight-cycle');
-        cycleCollection.style({ 'border-color': color, 'line-color': color, 'target-arrow-color': color });
-        allCycleElements = allCycleElements.union(cycleCollection);
+        const group = cy.collection(cycle.nodes).union(cy.collection(cycle.edges));
+        group.addClass("highlight-cycle");
+        group.style({ "border-color": color, "line-color": color, "target-arrow-color": color });
+        allCycleElements = allCycleElements.union(group);
     });
-
-    cy.elements().addClass('dimmed');
-    allCycleElements.removeClass('dimmed');
-    setStatus(`Cycles: Highlighted ${simpleCycles.length} distinct feedback loop(s) in different colors.`);
+    cy.elements().addClass("dimmed");
+    allCycleElements.removeClass("dimmed");
+    setStatus(truncated
+        ? `Cycles: Highlighted ${simpleCycles.length} cycle(s); search was capped to keep the editor responsive.`
+        : `Cycles: Highlighted ${simpleCycles.length} distinct feedback loop(s) in different colors.`);
 }
 
 function analyzeBetweenness() {
     if (!cy) return;
     clearAnalysis();
+    const analysisNodes = cy.nodes("[kind != 'agent'][kind != 'placeholder'][kind != 'layer-bg']");
+    const analysisEdges = cy.edges("[kind != 'role-membership']");
+    if (analysisNodes.length > 500 || analysisEdges.length > 3000) {
+        setStatus(`Betweenness analysis skipped (${analysisNodes.length} nodes, ${analysisEdges.length} edges). Run it on a smaller submodel to avoid freezing the browser.`, "error");
+        return;
+    }
     
     const bc = cy.elements().betweennessCentrality();
     const nodes = cy.nodes("[kind != 'agent'][kind != 'placeholder'][kind != 'layer-bg']");
@@ -1837,9 +2038,7 @@ function setModel(value, fileName = activeFileName) {
             dragAndDrop = null;
         }
         nodePositions.clear();
-        competencyNodePositions.clear();
         layeredNodePositions.clear();
-        layeredCompetencyNodePositions.clear();
         savedGraphViewports.standard = null;
         savedGraphViewports.layered = null;
         hasRenderedView.standard = false;
@@ -1851,6 +2050,7 @@ function setModel(value, fileName = activeFileName) {
     }
     model = validateModel(value);
     activeFileName = fileName;
+    hydrateNodePositionsFromModel();
     refreshFunctionGroupOptions();
     renderGraph(); syncEditor();
     elements.runSimulation.disabled = !simulationEnabled;
@@ -1883,6 +2083,35 @@ function addAgent() {
     const agents = model.GraphData.Agents; const name = uniqueKey("NewAgent", agents);
     agents[name] = {};
     renderGraph(); syncEditor(); setStatus(`Added agent "${name}"`);
+}
+
+function renameAgent(oldName) {
+    if (!model || !Object.hasOwn(model.GraphData.Agents, oldName)) return;
+    const proposed = window.prompt(`Rename agent "${oldName}" to:`, oldName);
+    if (proposed === null) return;
+    const newName = proposed.trim();
+    if (!newName) return setStatus("Agent names cannot be blank.", "error");
+    if (newName === oldName) return;
+    if (Object.hasOwn(model.GraphData.Agents, newName)) {
+        return setStatus(`An agent named "${newName}" already exists.`, "error");
+    }
+
+    model.GraphData.Agents = Object.fromEntries(
+        Object.entries(model.GraphData.Agents).map(([name, value]) => [
+            name === oldName ? newName : name, value
+        ])
+    );
+    for (const node of Object.values(model.GraphData.Nodes)) {
+        if (!isWorkFunction(node) || !node.UserData) continue;
+        for (const role of ["Competency", "Authority"]) {
+            if (Array.isArray(node.UserData[role])) {
+                node.UserData[role] = node.UserData[role].map((name) => name === oldName ? newName : name);
+            }
+        }
+    }
+    renderGraph();
+    syncEditor();
+    setStatus(`Renamed agent "${oldName}" to "${newName}".`);
 }
 function addResource() {
     const nodes = model.GraphData.Nodes; const id = uniqueKey("NewResource", nodes);
@@ -1961,9 +2190,7 @@ function deleteSelected() {
     for (const id of nodeIds) {
         delete model.GraphData.Nodes[id];
         nodePositions.delete(id);
-        competencyNodePositions.delete(id);
         layeredNodePositions.delete(id);
-        layeredCompetencyNodePositions.delete(id);
     }
     if (agentIds.size) {
         Object.values(model.GraphData.Nodes).forEach((node) => {
@@ -1986,6 +2213,9 @@ function applyJson() {
 }
 
 function downloadJson() {
+    // Capture the latest live Cytoscape coordinates before serializing. This
+    // also covers a download immediately after a node drag.
+    if (cy) captureCurrentGraphViewState();
     const blob = new Blob([`${JSON.stringify(model, null, 2)}\n`], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -2302,6 +2532,26 @@ if (elements.nodeTypeChips) {
             if (value.toLocaleLowerCase() === String(type).toLocaleLowerCase()) selectedNodeTypesInMenu.delete(value);
         });
         renderNodeTypeChips();
+    });
+}
+
+// Explicitly manage the graph-options disclosure so it always closes on a
+// second activation, outside click, or Escape.
+if (elements.roleLayerControl) {
+    const summary = elements.roleLayerControl.querySelector(":scope > summary");
+    summary?.addEventListener("click", (event) => {
+        event.preventDefault();
+        elements.roleLayerControl.open = !elements.roleLayerControl.open;
+    });
+    document.addEventListener("pointerdown", (event) => {
+        if (elements.roleLayerControl.open && !elements.roleLayerControl.contains(event.target)) {
+            elements.roleLayerControl.open = false;
+        }
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && elements.roleLayerControl.open) {
+            elements.roleLayerControl.open = false;
+        }
     });
 }
 
